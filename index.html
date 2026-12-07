@@ -1096,7 +1096,9 @@ async function boot(){
   window.addEventListener('unhandledrejection', ev=>{ if(ev && ev.preventDefault) ev.preventDefault(); });
   const saved=readSession();
   if(saved && saved.userId && saved.pin){
-    state.user={ userId:saved.userId, name:saved.name||'', isOwner:!!saved.isOwner };
+    // Do not copy a saved owner flag. A stale "no" from an older sign-in
+    // used to hide Add someone even after the Sheet said yes.
+    state.user={ userId:saved.userId, name:saved.name||'' };
     state.pin=saved.pin;
     state.legacy=false;
     loadPeopleCache();
@@ -1160,8 +1162,23 @@ async function bootLegacy(){
   state.view='home';
   render();
 }
+function serverOwnerFlag(v){
+  if(v===true || v===1) return true;
+  const s=String(v==null?'':v).trim().toUpperCase();
+  return s==='TRUE' || s==='YES' || s==='Y' || s==='1';
+}
+function applyServerUser(data){
+  if(!data || !data.user || typeof data.user!=='object') return;
+  const next=Object.assign({}, state.user||{}, data.user);
+  if(Object.prototype.hasOwnProperty.call(data.user, 'isOwner')) next.isOwner=serverOwnerFlag(data.user.isOwner);
+  state.user=next;
+}
+function ownerToolsOn(){
+  return !!(state.user && state.user.isOwner && !state.legacy);
+}
 function enterSession(data){
-  state.user=data.user || state.user;
+  applyServerUser(data);
+  if(!state.user) state.user=data.user || null;
   state.maxesFrom=(data.user && data.user.maxesFrom) || (data.settings && data.settings.maxesFrom) || '';
   state.house=data.house || [];
   if(data.youWeek!=null) state.youWeek=data.youWeek;
@@ -1263,7 +1280,7 @@ function applyCloud(data, pullUnit=true){
   if(data.settings && data.settings.typePrefs){ try{ state.typePrefs=JSON.parse(data.settings.typePrefs)||{}; Store.set(KEY.tp,JSON.stringify(state.typePrefs)); }catch(e){} }
   if(data.settings && num(data.settings.bodyWeight)>0){ state.bodyWeight=String(num(data.settings.bodyWeight)); Store.set(KEY.bw,state.bodyWeight); }
   if(data.settings && data.settings.maxesFrom!=null) state.maxesFrom=String(data.settings.maxesFrom||'');
-  if(data.user) state.user=Object.assign({}, state.user||{}, data.user);
+  if(data.user) applyServerUser(data);
   if(data.house) state.house=data.house;
   if(data.youWeek!=null) state.youWeek=data.youWeek;
   if(data.shared) state.shared=data.shared;
@@ -1561,7 +1578,6 @@ async function submitLogin(){
       if(!set || set.ok===false){ _loginErr=(set&&set.error)||'Could not set that PIN'; state.loading=false; render(); return; }
       person.needsPin=false;
     }
-    state.user={ userId:person.userId, name:person.name };
     state.pin=_loginPin;
     const data=await apiPost('getData', { today:todayISO(), userId:person.userId, pin:_loginPin });
     state.loading=false;
@@ -1611,7 +1627,7 @@ function shareSheetHtml(name){
   const people=others.length ? others.map(p=>{
     const on=_shareEveryone || !!_shareWith[p.userId];
     return `<button type="button" data-act="sharePerson" data-val="${esc(p.userId)}" class="w-full flex items-center gap-3 py-3 text-left btn-press border-b border-line">${box(on)}<span class="font-display font-600">${esc(p.name)}</span></button>`;
-  }).join('') : `<p class="text-sm text-mute py-4">No one else is on Kinetic Haus yet; add people in Settings.</p>${state.user&&state.user.isOwner?'<button type="button" data-act="shareSettings" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Open Settings</button>':''}`;
+  }).join('') : `<p class="text-sm text-mute py-4">No one else is on Kinetic Haus yet; add people in Settings.</p>${ownerToolsOn()?'<button type="button" data-act="shareSettings" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Open Settings</button>':''}`;
   const everyone=others.length?`<button type="button" data-act="shareEveryone" class="w-full flex items-center gap-3 py-3 text-left btn-press border-b border-line">${box(_shareEveryone)}<span class="font-display font-600">Everyone</span></button>`:'';
   const canSend=others.length>0;
   return `<h3 class="font-display font-700 text-xl">Share ${esc(name||'')}</h3>
@@ -1763,6 +1779,16 @@ function previewBoot(which){
       {setNumber:1,weight:50,reps:16,completed:true,unit:'lbs'}
     ]}]
   }];
+  if(which==='-settings'){
+    state.user={ userId:'michael', name:'Michael', isOwner:true };
+    state.people=[{userId:'michael',name:'Michael'},{userId:'lorenzo',name:'Lorenzo'}];
+    state.view='home'; render(); openSettings();
+    setTimeout(()=>{
+      const el=[...document.querySelectorAll('div')].find(n=>n.textContent.trim()==='ADD SOMEONE' && n.children.length===0);
+      if(el) el.scrollIntoView({block:'start'});
+    }, 60);
+    return;
+  }
   if(which==='-login'){ state.user=null; _loginId='lorenzo'; _loginPin='123'; state.view='login'; render(); return; }
   if(which==='-shared'){ state.view='shared'; render(); return; }
   if(which==='-equip'){
@@ -3891,7 +3917,14 @@ function exAnomalyBanner(name){
    SETTINGS
    ================================================================= */
 function _anomCount(){ try{ return dataAnomalies().total; }catch(e){ return 0; } }
-function openSettings(){
+async function openSettings(){
+  // A saved "not the owner" must not hide the tools if the Sheet says otherwise.
+  if(!state.legacy && state.user && state.pin && !state.user.isOwner){
+    try{
+      const data=await apiPost('getData', { today:todayISO() });
+      if(data && data.ok) applyServerUser(data);
+    }catch(e){}
+  }
   modal(`<div class="p-5">
     <div class="flex items-center gap-3 mb-4">
       <div class="w-9">${MONOGRAM(34)}</div>
@@ -3920,7 +3953,7 @@ function openSettings(){
     </div>
 
     ${ state.legacy ? '' : `<button onclick="resetMyMaxes()" class="w-full text-left chip rounded-xl px-3 py-3 mb-3 btn-press"><span class="block text-sm font-semibold">Reset my maxes</span><span class="block text-[11px] text-mute">${state.maxesFrom? 'Counting from '+esc(state.maxesFrom)+'. Tap to use your full history again.' : 'Forget the grey numbers. Every workout stays, including your workout count.'}</span></button>` }
-    ${ state.user && state.user.isOwner ? `<div class="chip rounded-xl p-3 mb-3">
+    ${ ownerToolsOn() ? `<div class="chip rounded-xl p-3 mb-3">
       <div class="text-[11px] font-bold tracking-widest text-mute mb-2">ADD SOMEONE</div>
       <input id="newPersonName" placeholder="Name" class="field w-full p-3 text-base mb-2"/>
       <input id="newPersonPin" inputmode="numeric" maxlength="3" placeholder="3-digit PIN" class="field w-full p-3 text-base mb-2"/>

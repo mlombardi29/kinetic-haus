@@ -18,7 +18,7 @@ function loadApp(){
     }
   };
   vm.createContext(context);
-  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession };', context);
+  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession, applyServerUser, ownerToolsOn };', context);
   const g = context.__kh;
   g.state.workouts = [];
   g.state.maxesFrom = '';
@@ -146,6 +146,24 @@ test('every live exercise gets a specific icon, and unknowns fall back', () => {
   assert.equal(g.exerciseIconKey('Mystery Movement', ''), 'generic');
   assert.equal(g.exerciseIconKey('Incline Dumbbell Press', 'Dumbbells'), 'incline-db');
   assert.equal(g.EX_ICON.generic.includes('<path'), true);
+});
+
+test('a saved not-owner flag cannot hide Add someone once the Sheet says yes', () => {
+  const g = loadApp();
+  g.state.legacy = false;
+  g.state.user = { userId: 'michael', name: 'Michael', isOwner: false };
+  g.state.pin = '111';
+  assert.equal(g.ownerToolsOn(), false);
+  g.applyServerUser({ ok: true, user: { userId: 'michael', name: 'Michael', welcome: '', isOwner: true, maxesFrom: '' } });
+  assert.equal(g.state.user.isOwner, true);
+  assert.equal(g.ownerToolsOn(), true);
+  g.saveSession();
+  assert.equal(g.readSession().isOwner, true);
+  g.state.user = { userId: 'michael', name: 'Michael', isOwner: false };
+  g.applyServerUser({ ok: true, user: { userId: 'michael', name: 'Michael', isOwner: 'TRUE' } });
+  assert.equal(g.ownerToolsOn(), true);
+  g.applyServerUser({ ok: true, user: { userId: 'lorenzo', name: 'Lorenzo', isOwner: false } });
+  assert.equal(g.ownerToolsOn(), false);
 });
 
 test('the share sheet lists other people, and a failed call keeps you signed in', () => {

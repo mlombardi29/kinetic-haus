@@ -191,10 +191,18 @@ function findPerson_(people, idOrName){
   return null;
 }
 
+function truthyFlag_(v){
+  if (v===true || v===1) return true;
+  const s = String(v==null?'':v).trim().toUpperCase();
+  return s==='TRUE' || s==='YES' || s==='Y' || s==='1';
+}
 function isOwner_(u){
   if (!u) return false;
-  const v = u.isOwner;
-  return v===true || String(v).toUpperCase()==='TRUE';
+  const keys = Object.keys(u);
+  for (let i=0;i<keys.length;i++){
+    if (String(keys[i]).trim().toLowerCase()==='isowner' && truthyFlag_(u[keys[i]])) return true;
+  }
+  return false;
 }
 function isMichaelId_(id){
   return canonUser_(id)==='michael';
@@ -825,14 +833,29 @@ function getSheet(ss, name, headers){
   return sh;
 }
 
+function putCell_(o, key, value){
+  const k = String(key==null?'':key).trim();
+  if (!k) return;
+  if (k.toLowerCase()==='isowner'){
+    // A checked box wins over an empty cell that happens to share the name.
+    if (truthyFlag_(value) || !truthyFlag_(o.isOwner)) o.isOwner = value;
+    return;
+  }
+  o[k] = value;
+}
 function sheetRows(ss, name, headers){
   const sh = getSheet(ss, name, headers);
   const last = sh.getLastRow();
   if (last < 2) return [];
-  const values = sh.getRange(2,1,last-1,headers.length).getValues();
+  // Read by the names on row 1, not only by the order this file expects.
+  // The owner checkbox still counts if it sits past the original columns.
+  const width = Math.max(sh.getLastColumn(), headers.length);
+  const head = sh.getRange(1,1,1,width).getValues()[0];
+  const values = sh.getRange(2,1,last-1,width).getValues();
   return values.map(function(row){
     const o = {};
-    headers.forEach(function(h,i){ o[h] = row[i]; });
+    headers.forEach(function(h,i){ putCell_(o, h, row[i]); });
+    for (let i=0;i<head.length;i++) putCell_(o, head[i], row[i]);
     return o;
   }).filter(function(o){ return String(o[headers[0]]==null?'':o[headers[0]]).length > 0; });
 }
