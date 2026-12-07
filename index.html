@@ -310,6 +310,102 @@ function exerciseType(name){
   if(/(push-?up|pull-?up|chin-?up|\bdips?\b|sit-?up|crunch|leg raise|russian twist|lunge|burpee|v-?up|toe touch|bird dog|dead bug|glute bridge|pistol|sissy|air squat|step-?up|knee raise)/.test(n)) return 'bodyweight';
   return 'weighted';
 }
+/* Short tool lists. No free typing — a made-up tool would split maxes forever. */
+function equipmentOptions(name){
+  const n=(name||'').toLowerCase();
+  if(/curl|pushdown|extension|kickback|skull/.test(n)) return ['Dumbbells','Barbell','EZ-bar','Cable','Machine'];
+  if(/squat|lunge|leg press|leg extension|leg curl|step-?up|hip thrust|romanian|deadlift|good morning|rdl/.test(n))
+    return ['Barbell','Dumbbells','Smith machine','Machine','Kettlebell','Bodyweight'];
+  if(/pull-?up|chin-?up/.test(n)) return ['Bodyweight','Weighted','Band','Assisted'];
+  if(/\bdips?\b/.test(n)) return ['Bodyweight','Weighted','Assisted','Machine'];
+  if(/push-?up|sit-?up|crunch|plank|burpee|mountain climb|wall sit|hollow|dead bug|bird dog|russian|leg raise/.test(n))
+    return ['Bodyweight','Weighted','Band'];
+  if(/fly|flies|raise|row|pulldown|shrug/.test(n)) return ['Dumbbells','Barbell','Cable','Machine','Smith machine'];
+  if(/bench|press/.test(n)) return ['Barbell','Dumbbells','Smith machine','Machine','Cable'];
+  const t=exerciseType(name);
+  if(t==='bodyweight' || t==='timed') return ['Bodyweight','Weighted','Band'];
+  return ['Dumbbells','Barbell','Cable','Machine','Smith machine','Bodyweight'];
+}
+function inferEquipment(name){
+  const n=(name||'').toLowerCase();
+  if(/dumbbell/.test(n)) return 'Dumbbells';
+  if(/ez-?bar/.test(n)) return 'EZ-bar';
+  if(/kettlebell/.test(n)) return 'Kettlebell';
+  if(/trap bar/.test(n)) return 'Trap bar';
+  if(/smith/.test(n)) return 'Smith machine';
+  if(/cable/.test(n)) return 'Cable';
+  if(/barbell/.test(n)) return 'Barbell';
+  if(/\bmachine\b/.test(n)) return 'Machine';
+  if(/pull-?up|chin-?up|push-?up|\bdips?\b|plank|sit-?up|crunch|burpee|lunge|air squat/.test(n)) return 'Bodyweight';
+  if(exerciseType(name)==='bodyweight' || exerciseType(name)==='timed') return 'Bodyweight';
+  return '';
+}
+function equipKey(v){
+  const s=String(v||'').trim().toLowerCase();
+  if(!s) return 'unspecified';
+  if(s.startsWith('dumbbell')) return 'dumbbells';
+  if(s.startsWith('barbell')) return 'barbell';
+  if(s.startsWith('ez')) return 'ez-bar';
+  if(s.startsWith('kettle')) return 'kettlebell';
+  if(s.startsWith('smith')) return 'smith';
+  if(s.startsWith('cable')) return 'cable';
+  if(s.startsWith('machine')) return 'machine';
+  if(s.startsWith('body')) return 'bodyweight';
+  if(s.startsWith('weight')) return 'weighted';
+  if(s.startsWith('band')) return 'band';
+  if(s.startsWith('assist')) return 'assisted';
+  if(s.startsWith('trap')) return 'trap';
+  return s;
+}
+function resolvedEquip(name, equipment){
+  if(equipment && String(equipment).trim()) return String(equipment).trim();
+  return inferEquipment(name) || '';
+}
+function e1rmOf(weight, reps){
+  const w=num(weight), r=num(reps);
+  if(w<=0) return r;
+  return w*(1+r/30);
+}
+function betterSet(a, b){
+  if(!a) return b;
+  if(!b) return a;
+  const ea=e1rmOf(a.weight, a.reps), eb=e1rmOf(b.weight, b.reps);
+  if(eb!==ea) return eb>ea ? b : a;
+  if(num(b.weight)!==num(a.weight)) return num(b.weight)>num(a.weight) ? b : a;
+  return num(b.reps)>=num(a.reps) ? b : a;
+}
+/* Everyday max = best set from days with 2+ sets, so a one-set all-out day
+   cannot move the grey numbers. A heavy set inside a 2+ set day does.
+   No multi-set history yet: the grey numbers fall back to the single-set best
+   and the label says so. */
+function maxSnapshot(name, equipment, excludeId){
+  const want=equipKey(resolvedEquip(name, equipment));
+  const multi=[], single=[];
+  const consider=w=>{
+    if(!w || w.status!=='completed' || w.workoutId===excludeId) return;
+    if(state.maxesFrom && w.date && w.date<state.maxesFrom) return;
+    (w.exercises||[]).forEach(e=>{
+      if((e.name||'').toLowerCase()!==(name||'').toLowerCase()) return;
+      if(equipKey(resolvedEquip(e.name, e.equipment))!==want) return;
+      const done=(e.sets||[]).filter(s=>s.completed && (num(s.reps)>0 || num(s.weight)>0))
+        .map(s=>({ weight:s.weight, reps:s.reps, date:w.date }));
+      if(!done.length) return;
+      (done.length>=2 ? multi : single).push(done);
+    });
+  };
+  state.workouts.forEach(consider);
+  const pool = multi.length ? multi : single;
+  let everyday=null, allOut=null, bestW=null;
+  const atWeight={};
+  pool.forEach(sets=>sets.forEach(s=>{
+    everyday=betterSet(everyday, s);
+    if(!bestW || num(s.weight)>num(bestW.weight) || (num(s.weight)===num(bestW.weight) && num(s.reps)>num(bestW.reps))) bestW=s;
+    const k=String(num(s.weight));
+    if(!atWeight[k] || num(s.reps)>num(atWeight[k].reps)) atWeight[k]=s;
+  }));
+  single.forEach(sets=>sets.forEach(s=>{ allOut=betterSet(allOut, s); }));
+  return { everyday, allOut, bestW, atWeight, fromSingles: !multi.length && single.length>0, hasMulti: multi.length>0 };
+}
 /* Most recent historical values for an exercise (for the greyed placeholder hint). */
 function lastUsed(name){
   const k=(name||'').toLowerCase();
@@ -343,26 +439,31 @@ function exerciseBest(name, excludeId){
    dropped whenever the workout list changes (see queueSaveWorkout / render). */
 let _bestCache={};
 function clearBestCache(){ _bestCache={}; }
-function allTimeBest(name, excludeId){
-  const ck=(name||'').toLowerCase()+'||'+(excludeId||'');
+function allTimeBest(name, excludeId, equipment){
+  const ck=(name||'').toLowerCase()+'||'+equipKey(resolvedEquip(name, equipment))+'||'+(excludeId||'');
   if(_bestCache[ck]) return _bestCache[ck];
-  return (_bestCache[ck]=allTimeBest_(name, excludeId));
+  return (_bestCache[ck]=allTimeBest_(name, excludeId, equipment));
 }
-function allTimeBest_(name, excludeId){
+function allTimeBest_(name, excludeId, equipment){
   const k=(name||'').toLowerCase();
-  const out={ weight:0, reps:0, hold:0, sessionReps:0, sessionWork:0, work:0, date:'', sessions:0 };
+  const want=equipKey(resolvedEquip(name, equipment));
+  const snap=maxSnapshot(name, equipment, excludeId);
+  const pair=snap.everyday;
+  const out={ weight:0, reps:0, hold:0, sessionReps:0, sessionWork:0, work:0, date: pair&&pair.date||'', sessions:0, snap };
+  if(pair){ out.weight=num(pair.weight); out.reps=num(pair.reps); out.hold=num(pair.reps); }
   state.workouts.filter(w=>w.status==='completed' && w.workoutId!==excludeId).forEach(w=>{
+    if(state.maxesFrom && w.date && w.date<state.maxesFrom) return;
     (w.exercises||[]).forEach(e=>{
       if((e.name||'').toLowerCase()!==k) return;
+      if(equipKey(resolvedEquip(e.name, e.equipment))!==want) return;
       const t=effectiveType(e);
       let sr=0, sw=0, any=false;
       e.sets.forEach(s=>{
         if(!s.completed) return;
         any=true;
-        const wt=num(s.weight), rp=num(s.reps);
-        if(wt>out.weight){ out.weight=wt; out.date=w.date; }
+        const rp=num(s.reps);
         if(t==='timed'){ if(rp>out.hold) out.hold=rp; }
-        else { if(rp>out.reps) out.reps=rp; sr+=rp; }
+        else sr+=rp;
         sw+=setWork(e.name,t,s);
       });
       if(any) out.sessions++;
@@ -407,15 +508,14 @@ function fmtSetHint(type,w,r){
   return (num(w)||0)+' '+state.unit+' × '+(num(r)||0);
 }
 /* One-line "record to beat" for an exercise, in that exercise's own language. */
-function bestHint(name, type, excludeId){
-  const b=allTimeBest(name, excludeId);
-  if(type==='timed') return b.hold>0 ? b.hold+'s hold' : '';
-  if(type==='bodyweight'){
-    if(!b.reps) return '';
-    return b.reps+' reps' + (b.sessionReps>b.reps ? ' · '+b.sessionReps+' in a session' : '');
-  }
-  if(!b.weight && !b.reps) return '';
-  return Math.round(b.weight)+' '+state.unit+' × '+b.reps+' reps';
+function bestHint(name, type, excludeId, equipment){
+  const s=allTimeBest(name, excludeId, equipment).snap;
+  const pair=s && s.everyday;
+  if(!pair) return '';
+  const tag=s.fromSingles ? ' · single sets so far' : '';
+  if(type==='timed') return Math.round(num(pair.reps))+'s hold'+tag;
+  if(type==='bodyweight') return Math.round(num(pair.reps))+' reps'+tag;
+  return Math.round(num(pair.weight))+' '+state.unit+' × '+Math.round(num(pair.reps))+tag;
 }
 function collapsedHint(e,type){
   let s=null; e.sets.forEach(x=>{ if(num(x.weight)>0||num(x.reps)>0){ if(!s||num(x.weight)>num(s.weight)||(num(x.weight)===num(s.weight)&&num(x.reps)>num(s.reps))) s=x; } });
@@ -434,7 +534,7 @@ const COACH_TACTICAL = [
   'Full range of motion beats heavier sloppy reps.',
   'Exhale on the effort, inhale on the way back.',
   'Keep shoulders down and back on pulls and presses.',
-  'Leave 1–2 reps in the tank on early sets, push the last one.',
+  'Take the heaviest weight you can control, and stop when the next rep would break form.',
   'Squeeze at the top of every contraction for a full second.',
   'Keep the bar path straight and close to your body.',
   'Set your feet and grip before you lift — tension first.',
@@ -557,6 +657,13 @@ const state = {
   loadErr:'',
   cloudLoaded:false, // true only after a successful Sheet read this session
   unsyncedIds:[],    // workoutIds that are on the phone but failed to upload
+  user:null,         // who is signed in; memory only, so a cold open asks for the PIN
+  pin:'',
+  legacy:false,      // true when the Sheet is still the old one-person script
+  people:[],
+  house:[],
+  shared:[],
+  maxesFrom:'',
 };
 
 /* ---------- tiny utils ---------- */
@@ -564,7 +671,24 @@ const $  = (s,r=document)=>r.querySelector(s);
 const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
 const uid = (p='w')=> p+'_'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const esc = s => (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const todayISO = ()=> new Date().toISOString().slice(0,10);
+function ymdLocal(d){
+  const z=n=>String(n).padStart(2,'0');
+  return d.getFullYear()+'-'+z(d.getMonth()+1)+'-'+z(d.getDate());
+}
+/* The phone's calendar day. UTC stamps were landing evening workouts on tomorrow. */
+const todayISO = ()=> ymdLocal(new Date());
+function weekStartYmd(iso){
+  const p=String(iso||todayISO()).split('-').map(Number);
+  const dt=new Date(p[0], (p[1]||1)-1, p[2]||1);
+  dt.setDate(dt.getDate()-((dt.getDay()+6)%7));
+  return ymdLocal(dt);
+}
+function addDaysYmd(iso, n){
+  const p=String(iso).split('-').map(Number);
+  const dt=new Date(p[0], p[1]-1, p[2]);
+  dt.setDate(dt.getDate()+n);
+  return ymdLocal(dt);
+}
 const fmtDate = iso => { const d=new Date(iso+'T00:00:00'); if(isNaN(d)) return iso;
   return d.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'}); };
 const fmtDateShort = iso => { const d=new Date(iso+'T00:00:00'); if(isNaN(d)) return iso;
@@ -677,23 +801,47 @@ function gasRun(fn){
     google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fn].apply(null,args);
   });
 }
-async function apiGet(){
-  if(state.gas) return await gasRun('getData');
+function abortAfter(ms){
+  if(typeof AbortSignal!=='undefined' && AbortSignal.timeout) return AbortSignal.timeout(ms);
+  const c=new AbortController();
+  setTimeout(()=>c.abort(), ms);
+  return c.signal;
+}
+function authFields(payload){
+  if(state.legacy || !state.user) return payload||{};
+  const p=Object.assign({}, payload||{});
+  if(!p.userId) p.userId=state.user.userId;
+  if(p.pin==null) p.pin=state.pin;
+  return p;
+}
+async function apiGetAction(action){
+  if(state.gas){
+    if(action==='listUsers') return await gasRun('listUsers');
+    return await gasRun('getData');
+  }
   if(!state.apiUrl) return null;
-  const r = await fetch(state.apiUrl + '?action=getData', { method:'GET' });
+  const r = await fetch(state.apiUrl + '?action=' + encodeURIComponent(action), { method:'GET', signal:abortAfter(20000) });
   if(!r.ok) throw new Error('GET '+r.status);
   return await r.json();
 }
+async function apiGet(){
+  if(state.legacy || !state.user) return apiGetAction('getData');
+  return apiPost('getData', { today: todayISO() });
+}
 async function apiPost(action, payload){
-  payload = payload || {};
+  payload = authFields(payload || {});
   if(state.gas){
+    const uid=payload.userId, pin=payload.pin;
     switch(action){
-      case 'saveWorkout':   return await gasRun('saveWorkout', payload.workout);
-      case 'deleteWorkout': return await gasRun('deleteWorkout', payload.workoutId);
-      case 'saveDay':       return await gasRun('saveDay', payload.day, payload.oldName||'');
-      case 'deleteDay':     return await gasRun('deleteDay', payload.name);
-      case 'saveSettings':  return await gasRun('saveSettings', payload.settings);
-      default:              return await gasRun('getData');
+      case 'saveWorkout':   return await gasRun('saveWorkout', payload.workout, uid, pin);
+      case 'deleteWorkout': return await gasRun('deleteWorkout', payload.workoutId, uid, pin);
+      case 'saveDay':       return await gasRun('saveDay', payload.day, payload.oldName||'', uid, pin);
+      case 'deleteDay':     return await gasRun('deleteDay', payload.name, uid, pin);
+      case 'saveSettings':  return await gasRun('saveSettings', payload.settings, uid, pin);
+      case 'getData':       return await gasRun('getData', uid, pin, payload.today||'');
+      case 'listUsers':     return await gasRun('listUsers');
+      case 'setInitialPin': return await gasRun('setInitialPin', payload.userId, payload.newPin);
+      default:              return await gasRun('getData', uid, pin, payload.today||'');
     }
   }
   if(!state.apiUrl) return { ok:false, offline:true };
@@ -701,33 +849,47 @@ async function apiPost(action, payload){
   const r = await fetch(state.apiUrl, {
     method:'POST',
     headers:{ 'Content-Type':'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action, ...payload })
+    body: JSON.stringify({ action, ...payload }),
+    signal: abortAfter(20000)
   });
   if(!r.ok) throw new Error('POST '+r.status);
   return await r.json();
 }
 
 /* ---------- persistence helpers ---------- */
+function userCacheId(){ return (state.user && state.user.userId) || 'michael'; }
+function cacheKey(){ return 'kh_cache_'+userCacheId(); }
+function unsyncedKey(){ return 'kh_unsynced_'+userCacheId(); }
 function cacheSave(){
-  Store.set(KEY.cache, JSON.stringify({ days:state.days, workouts:state.workouts, unit:state.unit }));
+  const key=cacheKey();
+  Store.set(key, JSON.stringify({ days:state.days, workouts:state.workouts, unit:state.unit, maxesFrom:state.maxesFrom||'' }));
+  if(userCacheId()==='michael') Store.set(KEY.cache, Store.get(key)); // the phone app that is live today reads kh_cache
 }
 function cacheLoad(){
   try{
-    const c = JSON.parse(Store.get(KEY.cache)||'{}');
+    let raw=Store.get(cacheKey());
+    if(!raw && userCacheId()==='michael') raw=Store.get(KEY.cache);
+    const c = JSON.parse(raw||'{}');
     if(c.days) state.days = c.days;
     if(c.workouts) state.workouts = c.workouts;
     if(c.unit) state.unit = c.unit;
+    if(c.maxesFrom) state.maxesFrom = c.maxesFrom;
   }catch(e){}
   try{ state.customEx = JSON.parse(Store.get(KEY.custom)||'[]'); }catch(e){ state.customEx=[]; }
   try{ state.typePrefs = JSON.parse(Store.get(KEY.tp)||'{}'); }catch(e){ state.typePrefs={}; }
 }
+function loadUnsynced(){
+  try{ state.unsyncedIds = JSON.parse(Store.get(unsyncedKey())||'[]') || []; }catch(e){ state.unsyncedIds=[]; }
+}
+function persistUnsynced(){ Store.set(unsyncedKey(), JSON.stringify(state.unsyncedIds||[])); }
 function saveCustom(){ Store.set(KEY.custom, JSON.stringify(state.customEx)); }
 function saveTypePrefs(){
   Store.set(KEY.tp, JSON.stringify(state.typePrefs));
   if(state.apiUrl||state.gas) apiPost('saveSettings',{ settings:{ typePrefs:JSON.stringify(state.typePrefs) } }).catch(()=>{});
 }
 
-let saveTimer=null, saveQueue=new Set(), _flushing=false;
+let saveTimer=null, saveQueue=new Set(), _flushing=false, _retryIx=0;
+const RETRY_DELAYS=[2000,5000,15000,30000];
 function queueSaveWorkout(w){
   // optimistic local update
   const i = state.workouts.findIndex(x=>x.workoutId===w.workoutId);
@@ -757,7 +919,19 @@ async function flushSaves(){
       if(!w) continue;
       try{
         const res=await apiPost('saveWorkout', { workout:w });
+        if(res && res.code==='thinner'){
+          if(res.workout){
+            const i=state.workouts.findIndex(x=>x.workoutId===id);
+            res.workout.baseUpdatedAt=res.workout.updatedAt||0;
+            if(i>=0) state.workouts[i]=res.workout; else state.workouts.unshift(res.workout);
+          }
+          state.unsyncedIds=(state.unsyncedIds||[]).filter(x=>x!==id);
+          cacheSave();
+          continue;
+        }
+        if(res && res.error==='busy') throw new Error('busy');
         if(!res || res.ok===false) throw new Error((res&&res.error)||'Could not save');
+        w.baseUpdatedAt=w.updatedAt||0;
         failed.delete(id);
         state.unsyncedIds=(state.unsyncedIds||[]).filter(x=>x!==id);
       }catch(e){
@@ -765,16 +939,20 @@ async function flushSaves(){
       }
     }
   }finally{ _flushing=false; }
+  persistUnsynced();
   if(failed.size){
     failed.forEach(id=>saveQueue.add(id));
     state.unsyncedIds=[...new Set([...(state.unsyncedIds||[]), ...failed])];
+    persistUnsynced();
     setSaveFlag('local');
-    // Autosave while logging already shows "Saved on device". Only the
-    // reconnect/merge path asks for a visible warning — otherwise every
-    // set in a dead zone would toast.
+    const delay=RETRY_DELAYS[Math.min(_retryIx, RETRY_DELAYS.length-1)];
+    _retryIx++;
+    clearTimeout(saveTimer);
+    saveTimer=setTimeout(flushSaves, delay);
     if(state._uploadWarn) noteUnsynced(state.unsyncedIds.length);
     else if(state.view!=='logger') render();
   } else {
+    _retryIx=0;
     setSaveFlag('saved');
     state._uploadWarn=false;
     if(state._warnedUnsynced && !(state.unsyncedIds||[]).length){
@@ -787,8 +965,8 @@ function noteUnsynced(n){
   state._uploadWarn=false;
   state._warnedUnsynced=true;
   const msg = n===1
-    ? '1 workout is only on this phone — still saved here'
-    : n+' workouts are only on this phone — still saved here';
+    ? '1 workout is not on the Sheet yet'
+    : n+' workouts are not on the Sheet yet';
   toast(msg,'err',4500);
   if(state.view!=='logger') render();
 }
@@ -799,7 +977,7 @@ function retryUnsynced(){
 }
 function setSaveFlag(s){
   const el=$('#saveFlag'); if(!el) return;
-  const map={ saving:['Saving…','text-mute'], saved:['Saved','accent-text'], local:['Saved on device','text-mute'] };
+  const map={ saving:['Saving…','text-mute'], saved:['Saved','accent-text'], local:['Not on the Sheet yet','text-mute'] };
   const [t,c]=map[s]||['',''];
   el.className='text-[11px] font-semibold '+c;
   el.textContent=t;
@@ -825,37 +1003,76 @@ function askToKeepData(){
   try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
 }
 async function boot(){
-  cacheLoad();
+  if(typeof location!=='undefined' && location.hash && location.hash.indexOf('#preview')===0){
+    bindNav(); bindDelegation(); previewBoot(location.hash.slice('#preview'.length)); return;
+  }
   bindNav();
   bindDelegation();
   askToKeepData();
-  // flush any pending save the moment the screen sleeps / app backgrounds
   document.addEventListener('visibilitychange',()=>{ if(document.hidden) flushSaves(); });
   window.addEventListener('pagehide',()=>{ flushSaves(); });
   state.loading=true;
-  render();              // paint from cache instantly (shows "Syncing…" if empty)
-  state.gas = await waitForGAS();   // wait for Apps Script bridge before deciding we're offline
+  state.view='login';
+  render();
+  state.gas = await waitForGAS();
   if(!state.apiUrl && !state.gas) state.apiUrl=loadApiUrl();
+  let listed=null;
+  try{ listed = await apiGetAction('listUsers'); }
+  catch(e){ listed=null; state.loadErr=String(e&&e.message||e); }
+  state.loading=false;
+  if(listed && listed.ok && listed.users){
+    state.people=listed.users;
+    state.legacy=false;
+    state.view='login';
+    render();
+    return;
+  }
+  // The phone site can update before the Sheet script. The old script does not
+  // know listUsers, and it must keep working as the single-person app.
+  if(listed && listed.error && String(listed.error).indexOf('Unknown action')>=0){
+    await bootLegacy();
+    return;
+  }
+  state.loadFailed=true;
+  state.view='login';
+  render();
+}
+async function bootLegacy(){
+  state.legacy=true;
+  state.user={ userId:'michael', name:'Michael', isOwner:true, welcome:'' };
+  cacheLoad();
+  state.loading=true; render();
   if(state.apiUrl || state.gas){
     const res = await apiGetRetry(4);
     state.loading=false;
     if(res.ok && res.data && res.data.ok){
       applyCloud(res.data);
       state.loadFailed=false;
-      // brand-new empty sheet → seed the 4 default days once (and push them)
       if(!state.workouts.length && !Object.keys(state.days).length && !Store.get(KEY.seeded)) seedExampleDays(true);
     } else {
-      state.loadFailed=true;
-      state.online=false;
+      state.loadFailed=true; state.online=false;
       state.loadErr = res.err ? String(res.err && res.err.message || res.err) : 'Could not reach the Sheet';
     }
-    render();
   } else {
     state.loading=false;
-    // first run, device-only: seed the 4 default days once
     if(!state.workouts.length && !Object.keys(state.days).length && !Store.get(KEY.seeded)) seedExampleDays(false);
-    render();
   }
+  state.view='home';
+  render();
+}
+function enterSession(data){
+  state.user=data.user || state.user;
+  state.maxesFrom=(data.user && data.user.maxesFrom) || (data.settings && data.settings.maxesFrom) || '';
+  state.house=data.house || [];
+  state.shared=data.shared || [];
+  cacheLoad();
+  loadUnsynced();
+  applyCloud(data);
+  (state.unsyncedIds||[]).forEach(id=>saveQueue.add(id));
+  if(saveQueue.size) flushSaves();
+  state.view='home';
+  state.loading=false;
+  render();
 }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
 /* Wait for Google's google.script bridge (Apps-Script-hosted mode). If the
@@ -942,6 +1159,11 @@ function applyCloud(data, pullUnit=true){
   if(pullUnit && data.settings && data.settings.unit){ state.unit=data.settings.unit; Store.set(KEY.unit,state.unit); }
   if(data.settings && data.settings.typePrefs){ try{ state.typePrefs=JSON.parse(data.settings.typePrefs)||{}; Store.set(KEY.tp,JSON.stringify(state.typePrefs)); }catch(e){} }
   if(data.settings && num(data.settings.bodyWeight)>0){ state.bodyWeight=String(num(data.settings.bodyWeight)); Store.set(KEY.bw,state.bodyWeight); }
+  if(data.settings && data.settings.maxesFrom!=null) state.maxesFrom=String(data.settings.maxesFrom||'');
+  if(data.user) state.user=Object.assign({}, state.user||{}, data.user);
+  if(data.house) state.house=data.house;
+  if(data.shared) state.shared=data.shared;
+  state.workouts.forEach(w=>{ if(w.baseUpdatedAt==null) w.baseUpdatedAt=w.updatedAt||0; });
   // Cache the merged list BEFORE uploading, so a failed upload cannot drop
   // a phone-only workout the way a straight replace used to.
   cacheSave();
@@ -994,7 +1216,12 @@ function bindDelegation(){
     const t=e.target.closest('[data-act]'); if(!t) return;
     const act=t.dataset.act, val=t.dataset.val||'';
     if(act==='startDay')      startFromDay(val);
+    else if(act==='pickEquip'){ if(_pendingEx){ _pendingEx.equip=val; addExerciseByName(_pendingEx.name); } }
+    else if(act==='loginPick') pickLogin(val);
     else if(act==='editDay')  openDayEditor(val);
+    else if(act==='shareDay') shareDay(val);
+    else if(act==='copyShare') copyShare(val);
+    else if(act==='unshare')  unshareDay(val);
     else if(act==='openEx')   openExercise(val);
     else if(act==='histDay')  setHistDay(val);
   });
@@ -1023,6 +1250,11 @@ function render(){
   const app=$('#app');
   clearBestCache();
   let html='';
+  if(!state.legacy && !state.user){
+    app.innerHTML = `<div class="view safe-bottom">${viewLogin()}</div>`;
+    $('#bottomNav').classList.add('hidden-imp');
+    return;
+  }
   // Connection guard: if we're cloud-backed but have nothing loaded yet, show a
   // clear reconnect state instead of a misleading "empty" home.
   const empty = !Object.keys(state.days).length && !state.workouts.length;
@@ -1038,6 +1270,8 @@ function render(){
     case 'progress': html=viewProgress(); break;
     case 'exercise': html=viewExerciseDetail(); break;
     case 'days':     html=viewDays(); break;
+    case 'shared':   html=viewShared(); break;
+    case 'login':    html=viewLogin(); break;
     default:         html=viewHome();
   }
   app.innerHTML = `<div class="view safe-bottom">${html}</div>`;
@@ -1104,9 +1338,9 @@ function syncBanner(){
   if(!showLoading && !showOffline && !n) return '';
   let title, body, btn='';
   if(n && !state.loading){
-    title = n===1 ? '1 workout is only on this phone' : n+' workouts are only on this phone';
-    body = 'Saved here, not deleted. It hasn’t reached the Sheet yet. The rest of your history is still in the Sheet.';
-    if(n>1) body = 'Saved here, not deleted. They haven’t reached the Sheet yet. The rest of your history is still in the Sheet.';
+    title = n===1 ? '1 workout is not on the Sheet yet' : n+' workouts are not on the Sheet yet';
+    body = 'It is still on this phone, and it will keep trying. Nothing was deleted.';
+    if(n>1) body = 'They are still on this phone, and they will keep trying. Nothing was deleted.';
     btn = state.online
       ? `<button onclick="retryUnsynced()" class="mt-2 text-xs font-semibold text-white btn-press">Try uploading again</button>`
       : `<button onclick="retryConnect()" class="mt-2 text-xs font-semibold text-white btn-press">Try again</button>`;
@@ -1132,6 +1366,197 @@ function syncBanner(){
 /* =================================================================
    HOME
    ================================================================= */
+function welcomeHtml(){
+  const line=state.user && state.user.welcome;
+  if(line){
+    const m=String(line).match(/^(Welcome)\s+([\s\S]+)$/);
+    if(m) return `<p class="text-mute text-sm font-medium">${greeting()}</p><h1 class="font-display font-700 text-3xl mt-1 tracking-tight">${esc(m[1])}</h1><div class="font-display font-700 text-2xl tracking-tight">${esc(m[2])}</div><p class="text-mute text-sm mt-2 leading-snug">Heaviest weight you can move with clean form. Reps until a good one won't go. Two sets is a full session.</p>`;
+    return `<h1 class="font-display font-700 text-3xl mt-1 tracking-tight">${esc(line)}</h1>`;
+  }
+  return `<p class="text-mute text-sm font-medium">${greeting()}</p><h1 class="font-display font-700 text-3xl mt-1 tracking-tight">Ready to <span class="accent-text">move</span>.</h1><p class="text-mute text-sm mt-2 leading-snug">Heaviest weight you can control. Reps until the next one would break form.</p>`;
+}
+function myWeekCount(){
+  const start=weekStartYmd(todayISO()), end=addDaysYmd(start,6);
+  return state.workouts.filter(w=>{
+    if(!w.date || w.date<start || w.date>end) return false;
+    return (w.exercises||[]).some(e=>(e.sets||[]).some(s=>s.completed));
+  }).length;
+}
+function houseCardHtml(compact){
+  const others=state.house||[];
+  if(state.legacy || !state.user || !others.length) return '';
+  const mine=myWeekCount();
+  const blocks=others.map(o=>{
+    const today=o.trainedToday ? `${esc(o.name)} has already worked out today.` : `${esc(o.name)} has not worked out today.`;
+    const times=n=>n===1?'1 time':n+' times';
+    return `<div class="mt-2"><div class="font-display font-700">${esc(o.name)}</div><div class="text-sm">${today}</div><div class="text-sm text-mute">${esc(o.name)} has worked out ${times(o.weekCount||0)} this week, you've worked out ${times(mine)}.</div></div>`;
+  }).join('');
+  return `<div class="${compact?'mt-2':'px-5 mt-4'}"><div class="rounded-2xl border border-line bg-panel px-4 py-3 edge-ring"><div class="text-[10px] font-bold tracking-widest text-mute">THE HOUSE · THIS WEEK</div>${blocks}</div></div>`;
+}
+let _loginId='', _loginPin='', _loginErr='';
+function viewLogin(){
+  if(state.loading && !state.people.length){
+    return `${brandBar()}<div class="px-6 pt-20 text-center"><h1 class="font-display font-700 text-2xl">Checking the house…</h1><p class="text-mute text-sm mt-2">${esc(state.loadErr||'Loading the list of names.')}</p></div>`;
+  }
+  if(state.loadFailed && !state.people.length){
+    return `${brandBar()}<div class="px-6 pt-16 text-center"><h1 class="font-display font-700 text-2xl">Can't reach the Sheet</h1><p class="text-mute text-sm mt-2">Nothing was deleted. Try again when you have a signal.</p><button onclick="boot()" class="mt-6 w-full rounded-2xl py-4 font-display font-700 text-ink" style="background:#fff">Try again</button></div>`;
+  }
+  const people=state.people||[];
+  const picked=people.find(p=>p.userId===_loginId) || people[0];
+  if(picked && !_loginId) _loginId=picked.userId;
+  const needs=picked && picked.needsPin;
+  return `${brandBar()}
+  <div class="px-5 pt-6">
+    <p class="text-mute text-sm">Friends and family</p>
+    <h1 class="font-display font-700 text-3xl mt-1">Who's training?</h1>
+    <div class="mt-4 space-y-2">${people.map(p=>`<button data-act="loginPick" data-val="${esc(p.userId)}" class="w-full text-left rounded-2xl px-4 py-3 btn-press ${p.userId===_loginId?'bg-white text-ink':'card'}"><div class="font-display font-700 text-lg">${esc(p.name)}</div><div class="text-xs ${p.userId===_loginId?'text-ink/70':'text-mute'}">${p.needsPin?'Choose a 3-digit PIN':'Separate logs and maxes'}</div></button>`).join('')}</div>
+    <div class="text-[11px] font-bold tracking-widest text-mute mt-5">${needs?'CHOOSE A 3-DIGIT PIN':'3-DIGIT PIN'}</div>
+    <div class="flex gap-2 mt-2">${[0,1,2].map(i=>`<div class="w-14 h-14 rounded-2xl border flex items-center justify-center text-2xl ${_loginPin.length>i?'edge-ring border-edge':'border-line bg-panel2'}">${_loginPin.length>i?'•':''}</div>`).join('')}</div>
+    ${ _loginErr ? `<p class="text-sm text-red-300 mt-2">${esc(_loginErr)}</p>` : '' }
+    <div class="grid grid-cols-3 gap-2 mt-4">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k=>k===''?'<div></div>':`<button onclick="loginKey('${k}')" class="h-12 rounded-2xl chip font-display font-600 text-xl btn-press">${k}</button>`).join('')}</div>
+    <button onclick="submitLogin()" class="mt-4 w-full rounded-2xl py-4 font-display font-700 text-ink" style="background:#fff">${needs?'SET PIN':'GO'}</button>
+  </div>`;
+}
+function pickLogin(id){ _loginId=id; _loginPin=''; _loginErr=''; render(); }
+function loginKey(k){
+  if(k==='⌫') _loginPin=_loginPin.slice(0,-1);
+  else if(_loginPin.length<3) _loginPin+=k;
+  _loginErr='';
+  if(_loginPin.length===3) submitLogin();
+  else render();
+}
+async function submitLogin(){
+  const person=(state.people||[]).find(p=>p.userId===_loginId);
+  if(!person || _loginPin.length!==3){ _loginErr='Enter all 3 digits.'; render(); return; }
+  state.loading=true; render();
+  try{
+    if(person.needsPin){
+      const set=await apiPost('setInitialPin', { userId:person.userId, newPin:_loginPin });
+      if(!set || set.ok===false){ _loginErr=(set&&set.error)||'Could not set that PIN'; state.loading=false; render(); return; }
+      person.needsPin=false;
+    }
+    state.user={ userId:person.userId, name:person.name };
+    state.pin=_loginPin;
+    const data=await apiPost('getData', { today:todayISO(), userId:person.userId, pin:_loginPin });
+    state.loading=false;
+    if(!data || data.ok===false){ state.user=null; state.pin=''; _loginErr=(data&&data.error)||'Wrong PIN'; _loginPin=''; render(); return; }
+    _loginErr=''; _loginPin='';
+    enterSession(data);
+  }catch(e){
+    state.loading=false; state.user=null; state.pin='';
+    _loginErr='Could not reach the Sheet.'; render();
+  }
+}
+function viewShared(){
+  const list=state.shared||[];
+  return `<div class="glass sticky top-0 z-20 px-4 pt-5 pb-3 border-b border-line flex items-center gap-3">
+    <button onclick="go('days')" class="w-10 h-10 rounded-full chip btn-press flex items-center justify-center text-mute">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="m15 6-6 6 6 6"/></svg>
+    </button>
+    <div><h1 class="font-display font-700 text-xl">Shared workouts</h1><p class="text-[11px] text-mute">Days only. Never someone else's logs or maxes.</p></div>
+  </div>
+  <div class="px-5 pt-4 space-y-3">${list.length? list.map(s=>`<div class="card p-4">
+      <div class="flex items-start justify-between gap-2"><div><h3 class="font-display font-700 text-lg">${esc(s.title)}</h3><p class="text-xs text-mute mt-0.5">Shared by ${esc(s.ownerName)}</p></div>
+        ${s.ownerUserId===(state.user&&state.user.userId)?`<button data-act="unshare" data-val="${esc(s.shareId)}" class="chip text-xs font-bold px-3 py-2 rounded-lg btn-press">UNSHARE</button>`:''}
+      </div>
+      <div class="mt-2 space-y-1">${(s.exercises||[]).map(e=>`<div class="text-sm text-mute">${esc(e.name)} · ${esc(e.equipment||'no tool')} · ${e.sets} sets${e.targetReps?' · '+e.targetReps+' reps':''}</div>`).join('')}</div>
+      <button data-act="copyShare" data-val="${esc(s.shareId)}" class="mt-3 w-full rounded-xl py-3 font-display font-700 text-ink btn-press" style="background:#fff">ADD TO MY DAYS</button>
+    </div>`).join('') : `<div class="card p-6 text-center text-mute text-sm">Nothing shared yet. Open one of your days and tap Share.</div>`}
+  </div>`;
+}
+async function shareDay(name){
+  const res=await apiPost('shareDay', { name });
+  if(!res || res.ok===false){ toast((res&&res.error)||'Could not share','err'); return; }
+  const data=await apiPost('getData', { today:todayISO() });
+  if(data && data.ok) state.shared=data.shared||[];
+  toast('Shared with the house'); render();
+}
+async function unshareDay(shareId){
+  const res=await apiPost('unshareDay', { shareId });
+  if(!res || res.ok===false){ toast((res&&res.error)||'Could not unshare','err'); return; }
+  state.shared=(state.shared||[]).filter(s=>s.shareId!==shareId);
+  toast('Removed from the pool'); render();
+}
+async function copyShare(shareId){
+  const res=await apiPost('copySharedDay', { shareId });
+  if(!res || res.ok===false){ toast((res&&res.error)||'Could not add it','err'); return; }
+  const data=await apiPost('getData', { today:todayISO() });
+  if(data && data.ok){ state.days=data.days||state.days; state.shared=data.shared||state.shared; cacheSave(); }
+  toast('Added '+((res&&res.name)||'that day')+' to your days');
+  go('days');
+}
+function switchPerson(){
+  state.user=null; state.pin=''; state.active=null; state.house=[]; state.workouts=[]; state.days={};
+  closeModal(); state.view='login'; render();
+}
+async function resetMyMaxes(){
+  const clearing=!!state.maxesFrom;
+  const res=await apiPost('resetMaxes', { date: clearing ? 'clear' : todayISO() });
+  if(!res || res.ok===false){ toast((res&&res.error)||'Could not reset','err'); return; }
+  state.maxesFrom=res.maxesFrom||'';
+  clearBestCache(); cacheSave();
+  closeModal(); render();
+  toast(clearing ? 'Old maxes are back.' : 'Grey numbers start over. Your workouts stay.');
+}
+async function addPerson(){
+  const name=($('#newPersonName')&&$('#newPersonName').value||'').trim();
+  const pin=($('#newPersonPin')&&$('#newPersonPin').value||'').trim();
+  const res=await apiPost('addUser', { name, newPin: pin });
+  if(!res || res.ok===false){ toast((res&&res.error)||'Could not add them','err'); return; }
+  state.people.push({ userId:res.user.userId, name:res.user.name, needsPin:false });
+  closeModal(); toast(res.user.name+' can sign in');
+}
+async function refreshHouse(){
+  if(state.legacy || !state.user) return;
+  try{
+    const res=await apiPost('getHouse', { today:todayISO() });
+    if(res && res.ok){ state.house=res.others||[]; if(state.view==='home'||state.view==='logger') render(); }
+  }catch(e){}
+}
+function previewBoot(which){
+  state.legacy=false; state.loading=false; state.cloudLoaded=true; state.online=true;
+  state.user={ userId:'lorenzo', name:'Lorenzo', welcome:'Welcome Sensei Lorenzo 🙏', isOwner:false };
+  state.people=[{userId:'michael',name:'Michael',needsPin:false},{userId:'lorenzo',name:'Lorenzo',needsPin:false}];
+  state.house=[{name:'Michael', trainedToday:true, weekCount:3}];
+  state.maxesFrom='';
+  state.days={
+    'Upper Body':{name:'Upper Body', exercises:[{name:'Push-Ups',sets:3,equipment:'Bodyweight',targetReps:8,order:0}]},
+    'Lower Body':{name:'Lower Body', exercises:[{name:'Squats',sets:3,equipment:'Barbell',targetReps:6,order:0}]}
+  };
+  state.shared=[{shareId:'s1', ownerUserId:'michael', ownerName:'Michael', title:'Chest & Arms', exercises:[
+    {name:'Bicep Curl', equipment:'Dumbbells', sets:2, targetReps:8, order:0},
+    {name:'Dumbbell Press', equipment:'Dumbbells', sets:3, targetReps:6, order:1}
+  ]}];
+  state.workouts=[{
+    workoutId:'old1', date:'2026-11-01', name:'Chest & Arms', status:'completed', updatedAt:1,
+    exercises:[{name:'Bicep Curl', equipment:'Dumbbells', order:0, sets:[
+      {setNumber:1,weight:50,reps:8,completed:true,unit:'lbs'},
+      {setNumber:2,weight:50,reps:8,completed:true,unit:'lbs'}
+    ]}]
+  },{
+    workoutId:'old2', date:'2026-11-08', name:'Chest & Arms', status:'completed', updatedAt:2,
+    exercises:[{name:'Bicep Curl', equipment:'Dumbbells', order:0, sets:[
+      {setNumber:1,weight:50,reps:16,completed:true,unit:'lbs'}
+    ]}]
+  }];
+  if(which==='-login'){ state.user=null; _loginId='lorenzo'; _loginPin='123'; state.view='login'; render(); return; }
+  if(which==='-shared'){ state.view='shared'; render(); return; }
+  if(which==='-equip'){
+    state.active={ workoutId:'live', date:todayISO(), name:'Arms', status:'in_progress', exercises:[], updatedAt:1, baseUpdatedAt:0 };
+    state.view='logger'; render();
+    _newExSets=2; addExerciseByName('Bicep Curl');
+    return;
+  }
+  if(which==='-log'){
+    state.active={ workoutId:'live', date:todayISO(), name:'Chest & Arms', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
+      exercises:[{name:'Bicep Curl', equipment:'Dumbbells', order:0, collapsed:false, notes:'', sets:[
+        {setNumber:1,weight:'50',reps:'8',unit:'lbs',completed:true},
+        {setNumber:2,weight:'',reps:'',unit:'lbs',completed:false}
+      ]}] };
+    state.view='logger'; render(); return;
+  }
+  state.view='home'; render();
+}
 function viewHome(){
   const ip = state.workouts.find(w=>w.status==='in_progress');
   const recents = state.workouts.filter(w=>w.status==='completed').slice(0,3);
@@ -1141,9 +1566,9 @@ function viewHome(){
   ${brandBar()}
 
   <div class="px-5 mt-6">
-    <p class="text-mute text-sm font-medium">${greeting()}</p>
-    <h1 class="font-display font-700 text-3xl mt-1 tracking-tight">Ready to <span class="accent-text">move</span>.</h1>
+    ${ welcomeHtml() }
   </div>
+  ${ houseCardHtml(false) }
 
   ${syncBanner()}
 
@@ -1225,20 +1650,23 @@ function recentCard(w){
    START FLOWS
    ================================================================= */
 function startFreeForm(){
-  state.active = { workoutId:uid(), date:todayISO(), name:'Free Form', status:'in_progress', notes:'', exercises:[], updatedAt:Date.now() };
+  state.active = { workoutId:uid(), date:todayISO(), name:'Free Form', status:'in_progress', notes:'', exercises:[], updatedAt:Date.now(), baseUpdatedAt:0 };
   queueSaveWorkout(state.active);
   go('logger');
+  refreshHouse();
   showCoachingNote();
 }
 function startFromDay(name){
   const d=state.days[name]; if(!d) return;
   const exercises=(d.exercises||[]).slice().sort((a,b)=>a.order-b.order).map((e,i)=>({
-    name:e.name, order:i, notes:'', collapsed:true,   // start collapsed so all 7 names fit on one screen
+    name:e.name, order:i, notes:'', equipment:resolvedEquip(e.name, e.equipment), targetReps:e.targetReps||'',
+    collapsed:true,
     sets:Array.from({length:Math.max(1,e.sets||1)},(_,k)=>({setNumber:k+1,weight:'',reps:'',unit:state.unit,completed:false}))
   }));
-  state.active={ workoutId:uid(), date:todayISO(), name:d.name, status:'in_progress', notes:'', exercises, updatedAt:Date.now() };
+  state.active={ workoutId:uid(), date:todayISO(), name:d.name, status:'in_progress', notes:'', exercises, updatedAt:Date.now(), baseUpdatedAt:0 };
   queueSaveWorkout(state.active);
   go('logger');
+  refreshHouse();
   showCoachingNote();
 }
 function resumeWorkout(id){
@@ -1272,20 +1700,18 @@ function viewLogger(){
         <span id="woDateLbl">${fmtDate(w.date)}</span>
       </button>
       <span class="text-line">|</span>
-      <span class="text-mute"><b id="statSets" class="text-white font-display">${workoutSetsDone(w)}</b>/${workoutSetsTotal(w)} sets</span>
+      <span class="text-mute"><b id="statSets" class="text-white font-display">${workoutSetsDone(w)}</b> quality sets</span>
       <span class="text-line">|</span>
       <span class="text-mute"><b id="statVol" class="accent-text font-display">${fmtVol(workoutWork(w))}</b> ${state.unit}</span>
     </div>
-    <div class="mt-2 flex items-center gap-2">
-      <div class="flex-1 h-1.5 rounded-full bg-line overflow-hidden">
-        <div id="woProgress" class="h-full bg-white transition-all duration-300" style="width:${workoutSetsTotal(w)?Math.round(100*workoutSetsDone(w)/workoutSetsTotal(w)):0}%"></div>
-      </div>
-      <span id="woPct" class="text-[11px] font-bold text-mute tabular-nums w-9 text-right">${workoutSetsTotal(w)?Math.round(100*workoutSetsDone(w)/workoutSetsTotal(w)):0}%</span>
-    </div>
     <div id="dayCmp" class="mt-2">${dayCmpHtml(w)}</div>
+    ${houseCardHtml(true)}
     ${ done ? `<div class="mt-2 text-center text-[11px] font-bold tracking-widest text-mute">EDITING COMPLETED WORKOUT</div>`:'' }
   </div>
 
+  <div class="px-3 pt-3">
+    <div class="rounded-2xl border border-line bg-panel px-3 py-2.5 text-[12px] text-mute leading-snug"><b class="text-white">Train to a clean miss.</b> Heaviest weight you can control. Reps until the next one would break form. Two sets instead of three is a full session.</div>
+  </div>
   <div id="exList" class="px-3 pt-3 space-y-2.5">
     ${ w.exercises.map((e,i)=>exerciseCard(e,i)).join('') }
   </div>
@@ -1370,7 +1796,7 @@ function exerciseCard(e,i){
     <div class="flex items-center justify-between gap-2">
       <button onclick="toggleCollapse(${i})" class="flex items-center gap-1.5 min-w-0 text-left">
         <svg class="w-4 h-4 text-mute shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m18 15-6-6-6 6"/></svg>
-        <span class="font-display font-700 text-base truncate">${esc(e.name)}</span>
+        <span class="min-w-0"><span class="font-display font-700 text-base truncate block">${esc(e.name)}</span>${e.equipment?`<span class="block text-[10px] text-mute">${esc(e.equipment)}</span>`:''}</span>
       </button>
       <button onclick="exMenu(${i})" class="w-8 h-8 -my-1 rounded-full chip btn-press flex items-center justify-center text-mute shrink-0">
         <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
@@ -1395,9 +1821,18 @@ function exerciseCard(e,i){
    scoreboard bodyweight work never had. */
 function exBestBar(e,i,type){
   const excl = state.active && state.active.workoutId;
-  const b = allTimeBest(e.name, excl);
-  const pb = bestHint(e.name, type, excl);
-  if(!pb && !b.sessionReps) return '';
+  const b = allTimeBest(e.name, excl, e.equipment);
+  const snap = b.snap || maxSnapshot(e.name, e.equipment, excl);
+  const pb = bestHint(e.name, type, excl, e.equipment);
+  const lines=[];
+  if(snap.everyday){
+    const tag=snap.fromSingles ? 'single sets so far' : 'usual 2+ sets';
+    lines.push(['EVERYDAY BEST', fmtSetHint(type, snap.everyday.weight, snap.everyday.reps)+' · '+tag]);
+    if(type==='weighted' && snap.bestW) lines.push(['BEST WEIGHT', Math.round(num(snap.bestW.weight))+' '+state.unit+', for '+Math.round(num(snap.bestW.reps))+' reps']);
+    if(type==='weighted' && snap.everyday) lines.push(['BEST REPS AT '+Math.round(num(snap.everyday.weight)), Math.round(num((snap.atWeight[String(num(snap.everyday.weight))]||snap.everyday).reps))+' reps']);
+  }
+  if(snap.allOut && snap.hasMulti) lines.push(['ALL-OUT, KEPT APART', fmtSetHint(type, snap.allOut.weight, snap.allOut.reps)+' · one set']);
+  if(!pb && !b.sessionReps && !lines.length) return '';
   const isRep = type!=='weighted';
   let bar='';
   if(isRep && b.sessionReps>0){
@@ -1413,18 +1848,21 @@ function exBestBar(e,i,type){
       <div class="h-1 rounded-full bg-line overflow-hidden mt-1"><div class="h-full ${beat?'bg-white':'bg-white/45'}" style="width:${pct}%"></div></div>
     </div>`;
   }
-  return `${ pb ? `<div class="text-[10px] text-mute mt-1 px-0.5 truncate"><span class="font-bold tracking-widest">BEST</span> ${esc(pb)}${b.date?' · '+esc(fmtDateShort(b.date)):''}</div>` : '' }${bar}`;
+  const list = lines.map(([k,v])=>`<div class="flex items-center justify-between gap-2 text-[10px] mt-1"><span class="font-bold tracking-widest text-mute">${esc(k)}</span><span class="text-white">${esc(v)}</span></div>`).join('');
+  return `${ list || (pb ? `<div class="text-[10px] text-mute mt-1 px-0.5 truncate"><span class="font-bold tracking-widest">BEST</span> ${esc(pb)}</div>` : '') }${bar}`;
 }
 function setRow(i,j,s,type){
   const ex = state.active.exercises[i];
   type = type || effectiveType(ex);
-  // Greyed placeholders = your ALL-TIME BEST for this movement (the record to beat),
-  // falling back to the last session's numbers until a record exists.
-  const b  = allTimeBest(ex.name, state.active.workoutId);
+  // Grey numbers are one real past set: the everyday pair for this exercise and tool.
+  // If a weight is already typed, the reps hint is the best reps at THAT weight.
+  const snap = maxSnapshot(ex.name, ex.equipment, state.active.workoutId);
+  const pair = snap.everyday;
+  const typedW = num(s.weight);
+  const at = typedW>0 ? snap.atWeight[String(typedW)] : null;
   const lu = lastUsed(ex.name);
-  const bestR = type==='timed' ? b.hold : b.reps;
-  const wph = b.weight>0 ? String(Math.round(b.weight)) : (lu && num(lu.weight)>0 ? String(num(lu.weight)) : '0');
-  const rph = bestR>0     ? String(Math.round(bestR))   : (lu && num(lu.reps)>0   ? String(num(lu.reps))   : '0');
+  const wph = pair && num(pair.weight)>0 ? String(Math.round(num(pair.weight))) : (lu && num(lu.weight)>0 ? String(num(lu.weight)) : '');
+  const rph = (at ? String(Math.round(num(at.reps))) : (pair && num(pair.reps)>0 ? String(Math.round(num(pair.reps))) : (lu && num(lu.reps)>0 ? String(num(lu.reps)) : '')));
   const setno=`<div class="text-center font-display font-700 text-sm text-mute">${j+1}</div>`;
   const check=`<button onclick="toggleSet(${i},${j})" class="mx-auto w-8 h-8 rounded-lg btn-press flex items-center justify-center ${s.completed?'':'chip'}" style="${s.completed?'background:var(--volt)':''}">
       <svg class="w-5 h-5 ${s.completed?'text-ink':'text-mute'}" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m5 13 4 4L19 7"/></svg>
@@ -1457,12 +1895,9 @@ function wireLogger(){
 function touch(){ const w=state.active; if(!w) return; w.updatedAt=Date.now(); queueSaveWorkout(w); }
 function refreshStats(){
   const w=state.active; if(!w) return;
-  const setsBox=$('#statSets')?.parentElement;   // the "<b>done</b>/total sets" span
-  if(setsBox) setsBox.innerHTML = `<b id="statSets" class="text-white font-display">${workoutSetsDone(w)}</b>/${workoutSetsTotal(w)} sets`;
+  const setsBox=$('#statSets')?.parentElement;
+  if(setsBox) setsBox.innerHTML = `<b id="statSets" class="text-white font-display">${workoutSetsDone(w)}</b> quality sets`;
   const vol=$('#statVol'); if(vol) vol.textContent=fmtVol(workoutWork(w));
-  const tot=workoutSetsTotal(w), pct=tot?Math.round(100*workoutSetsDone(w)/tot):0;
-  const bar=$('#woProgress'); if(bar) bar.style.width=pct+'%';
-  const pl=$('#woPct'); if(pl) pl.textContent=pct+'%';
   const cmp=$('#dayCmp'); if(cmp) cmp.innerHTML=dayCmpHtml(w);
 }
 function onSet(i,j,field,val){
@@ -1486,17 +1921,32 @@ function toggleSet(i,j){
 }
 function checkPR(i,j,type){
   if(!celebrationsAllowed()) return;
-  const w=state.active; const e=w.exercises[i]; const s=e.sets[j];
-  const best=exerciseBest(e.name, w.workoutId);
-  w._prShown = w._prShown || {};
-  const wt=num(s.weight), rp=num(s.reps);
-  if(type==='weighted'){
-    if(wt>0 && best.weight>0 && wt>best.weight && !w._prShown[e.name+'|w']){ w._prShown[e.name+'|w']=1; celebratePR(e.name, wt+' '+state.unit+' × '+rp); }
-  } else if(type==='timed'){
-    if(rp>0 && best.reps>0 && rp>best.reps && !w._prShown[e.name+'|t']){ w._prShown[e.name+'|t']=1; celebratePR(e.name, rp+'s hold'); }
-  } else {
-    if(rp>0 && best.reps>0 && rp>best.reps && !w._prShown[e.name+'|r']){ w._prShown[e.name+'|r']=1; celebratePR(e.name, rp+' reps'); }
-  }
+  const w=state.active; const e=w.exercises[i];
+  const done=e.sets.filter(s=>s.completed && (num(s.reps)>0||num(s.weight)>0));
+  if(!done.length) return;
+  const snap=maxSnapshot(e.name, e.equipment, w.workoutId);
+  const multi = done.length>=2;
+  w._prShown=w._prShown||{};
+  const mark=(kind, title, desc)=>{
+    const id=(e.name||'')+'|'+(e.equipment||'')+'|'+kind;
+    if(w._prShown[id]) return;
+    w._prShown[id]=1;
+    enqueueCeleb({ icon:'bolt', kind:title, title:e.name, desc:desc });
+  };
+  const beat=(set)=>{
+    const wt=num(set.weight), rp=num(set.reps);
+    if(multi && snap.hasMulti && snap.everyday){
+      if(e1rmOf(wt,rp) > e1rmOf(snap.everyday.weight, snap.everyday.reps))
+        mark('pair','NEW EVERYDAY MAX', wt+' '+state.unit+' × '+rp+' — harder than your usual '+Math.round(num(snap.everyday.weight))+' × '+Math.round(num(snap.everyday.reps)));
+      const at=snap.atWeight[String(wt)];
+      if(at && rp>num(at.reps)) mark('reps','MORE REPS', rp+' reps at '+wt+' '+state.unit+' — your old mark was '+Math.round(num(at.reps)));
+      if(snap.bestW && wt>num(snap.bestW.weight)) mark('weight','HEAVIER', wt+' '+state.unit+' — your old best weight was '+Math.round(num(snap.bestW.weight)));
+    }
+    if(!multi && snap.allOut && e1rmOf(wt,rp) > e1rmOf(snap.allOut.weight, snap.allOut.reps))
+      mark('allout','NEW ALL-OUT', wt+' '+state.unit+' × '+rp+' — your one-set best. Your everyday numbers stay put.');
+  };
+  if(multi) done.forEach(beat);
+  else beat(done[done.length-1]);
 }
 function addSet(i){
   const w=state.active; const e=w.exercises[i];
@@ -1625,13 +2075,27 @@ function addExerciseByName(name, custom){
   if(custom || !isKnownExercise(name)){
     if(!state.customEx.some(n=>n.toLowerCase()===name.toLowerCase())){ state.customEx.unshift(name); saveCustom(); }
   }
-  const sets=Math.max(1,_newExSets||3);
-  const w=state.active;
-  w.exercises.push({ name, order:w.exercises.length, notes:'', collapsed:false,
-    sets:Array.from({length:sets},(_,k)=>({setNumber:k+1,weight:'',reps:'',unit:state.unit,completed:false})) });
-  closeModal(); refreshExList(); touch();
-  toast('Added '+name);
+  const opts=equipmentOptions(name);
+  const guess=inferEquipment(name);
+  _pendingEx={ name, sets:Math.max(1,_newExSets||3), equip: opts.includes(guess)?guess:opts[0] };
+  modal(`<div class="p-5">
+    <div class="text-[11px] font-bold tracking-widest text-mute">WHAT ARE YOU USING</div>
+    <h3 class="font-display font-700 text-2xl mt-1">${esc(name)}</h3>
+    <p class="text-mute text-sm mt-1">Only the tools that make sense here. Each one keeps its own max.</p>
+    <div class="flex flex-wrap gap-2 mt-4">${opts.map(o=>`<button data-act="pickEquip" data-val="${esc(o)}" class="px-3 py-2 rounded-full text-sm font-semibold btn-press ${o===_pendingEx.equip?'bg-white text-ink':'chip text-mute'}">${esc(o)}</button>`).join('')}</div>
+    <button onclick="confirmExercise()" class="mt-5 w-full rounded-xl py-3.5 font-display font-700 text-ink btn-press" style="background:var(--volt)">ADD ${esc((_pendingEx.equip||'EXERCISE').toUpperCase())}</button>
+  </div>`,'sheet');
 }
+function confirmExercise(){
+  const p=_pendingEx; if(!p) return;
+  const w=state.active; if(!w){ closeModal(); return; }
+  w.exercises.push({ name:p.name, order:w.exercises.length, notes:'', equipment:p.equip, collapsed:false,
+    sets:Array.from({length:p.sets},(_,k)=>({setNumber:k+1,weight:'',reps:'',unit:state.unit,completed:false})) });
+  _pendingEx=null;
+  closeModal(); refreshExList(); touch();
+  toast('Added '+p.name);
+}
+let _pendingEx=null;
 
 function pickDate(){
   const w=state.active;
@@ -1745,7 +2209,8 @@ function viewDays(){
     <button onclick="go('home')" class="w-10 h-10 rounded-full chip btn-press flex items-center justify-center text-mute">
       <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m15 6-6 6 6 6"/></svg>
     </button>
-    <h1 class="font-display font-700 text-xl">Workout Days</h1>
+    <h1 class="font-display font-700 text-xl flex-1">Workout Days</h1>
+    ${ state.legacy ? '' : `<button onclick="go('shared')" class="text-xs font-bold text-white btn-press">Shared workouts</button>` }
   </div>
   <div class="px-5 pt-5 space-y-3">
     ${ names.length ? names.map(n=>{ const d=state.days[n]; return `
@@ -1755,7 +2220,10 @@ function viewDays(){
             <h3 class="font-display font-700 text-lg truncate">${esc(d.name)}</h3>
             <p class="text-mute text-xs mt-0.5">${d.exercises.length} exercises · ${d.exercises.reduce((a,e)=>a+(e.sets||0),0)} sets</p>
           </div>
-          <button data-act="editDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">EDIT</button>
+          <div class="flex gap-2 shrink-0">
+            ${ state.legacy ? '' : `<button data-act="shareDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">SHARE</button>` }
+            <button data-act="editDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">EDIT</button>
+          </div>
         </div>
         <div class="flex flex-wrap gap-1.5 mt-3">
           ${ d.exercises.slice().sort((a,b)=>a.order-b.order).map(e=>`<span class="chip text-xs px-2.5 py-1 rounded-full text-mute">${esc(e.name)}</span>`).join('') }
@@ -1804,7 +2272,7 @@ function dayExRow(e,i){
       <button onclick="moveDayEx(${i},-1)" class="btn-press"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 15l6-6 6 6"/></svg></button>
       <button onclick="moveDayEx(${i},1)" class="btn-press"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 9l6 6 6-6"/></svg></button>
     </div>
-    <span class="font-display font-600 flex-1 min-w-0 truncate">${esc(e.name)}</span>
+    <span class="flex-1 min-w-0"><span class="font-display font-600 truncate block">${esc(e.name)}</span><span class="text-[10px] text-mute">${esc(e.equipment||'')} ${e.targetReps? '· target '+e.targetReps+' reps':''}</span></span>
     <div class="flex items-center gap-1 chip rounded-lg px-1">
       <button onclick="dayExSets(${i},-1)" class="w-7 h-7 btn-press text-mute font-bold">−</button>
       <span class="w-6 text-center font-display font-700">${e.sets}</span>
@@ -1822,7 +2290,8 @@ function refreshDayExList(){
 }
 function addDayEx(){ syncDayName(); const n=$('#dayNewEx').value.trim(); if(!n) return;
   const s=Math.max(1,parseInt($('#dayNewSets').value)||1);
-  _dayDraft.exercises.push({name:n,sets:s,order:_dayDraft.exercises.length});
+  const opts=equipmentOptions(n); const guess=inferEquipment(n);
+  _dayDraft.exercises.push({name:n,sets:s,order:_dayDraft.exercises.length,equipment:opts.includes(guess)?guess:opts[0],targetReps:''});
   $('#dayNewEx').value=''; $('#dayNewEx').focus(); refreshDayExList();
 }
 function delDayEx(i){ syncDayName(); _dayDraft.exercises.splice(i,1); _dayDraft.exercises.forEach((e,k)=>e.order=k); refreshDayExList(); }
@@ -1834,7 +2303,7 @@ async function saveDay(){
   syncDayName(); const d=_dayDraft;
   if(!d.name.trim()){ toast('Name your day','err'); return; }
   if(!d.exercises.length){ toast('Add an exercise','err'); return; }
-  const clean={ name:d.name.trim(), exercises:d.exercises.map((e,i)=>({name:e.name,sets:e.sets,order:i})) };
+  const clean={ name:d.name.trim(), exercises:d.exercises.map((e,i)=>({name:e.name,sets:e.sets,order:i,equipment:e.equipment||'',targetReps:e.targetReps||''})) };
   // if renamed, drop old key
   if(d._origName && d._origName!==clean.name) delete state.days[d._origName];
   state.days[clean.name]=clean; cacheSave();
@@ -1983,43 +2452,45 @@ function allExerciseStats(src){
     m.points.sort((a,b)=>(a.date||'').localeCompare(b.date||''));
     let rw=0, rr=0, rh=0, rsr=0, rsw=0;              // running maxima -> PR flags
     m.points.forEach(p=>{
+      const live=!state.maxesFrom || !p.date || p.date>=state.maxesFrom;
+      if(!live){ p.weightPR=p.repsPR=p.holdPR=p.sessionRepsPR=p.sessionPR=false; return; }
       p.weightPR = p.maxWeight>rw && p.maxWeight>0; if(p.weightPR){ rw=p.maxWeight; m.bestWeightDate=p.date; }
       p.repsPR   = p.maxReps>rr   && p.maxReps>0;   if(p.repsPR){   rr=p.maxReps;   m.bestRepsDate=p.date; }
       p.holdPR   = p.maxHold>rh   && p.maxHold>0;   if(p.holdPR)    rh=p.maxHold;
-      // session-total records: the record a bodyweight movement can actually break
       p.sessionRepsPR = p.reps>rsr && p.reps>0;     if(p.sessionRepsPR) rsr=p.reps;
       p.sessionPR     = p.work>rsw && p.work>0;     if(p.sessionPR){ rsw=p.work; m.bestSessionDate=p.date; }
     });
     m.maxWeight=rw; m.maxReps=rr; m.maxHold=rh; m.maxSessionReps=rsr; m.maxSessionWork=rsw;
-    m.maxOneRm=Math.max(0,...m.points.map(p=>p.oneRm));
+    const livePts=m.points.filter(p=>!state.maxesFrom || !p.date || p.date>=state.maxesFrom);
+    m.maxOneRm=Math.max(0,...livePts.map(p=>p.oneRm));
   });
   return Object.values(map).sort((a,b)=>b.sessions-a.sessions);
 }
 
 /* ---------- time helpers for weekly charts / streaks / badges ---------- */
-function weekStartDate(iso){ const d=new Date(iso+'T00:00:00'); const off=(d.getDay()+6)%7; d.setDate(d.getDate()-off); return d; } // Monday
-function weekKey(iso){ return weekStartDate(iso).toISOString().slice(0,10); }
-function tfCutoff(tf){ const days={'6w':42,'12w':84,'26w':182}[tf]; if(days==null) return null; const d=new Date(); d.setDate(d.getDate()-days); return d.toISOString().slice(0,10); }
+function weekStartDate(iso){ const p=weekStartYmd(iso).split('-').map(Number); return new Date(p[0], p[1]-1, p[2]); } // Monday, local calendar
+function weekKey(iso){ return weekStartYmd(iso); }
+function tfCutoff(tf){ const days={'6w':42,'12w':84,'26w':182}[tf]; if(days==null) return null; return addDaysYmd(todayISO(), -days); }
 function weeklySeries(tf){
   const done=state.workouts.filter(w=>w.status==='completed' && w.date);
   if(!done.length) return { labels:[], counts:[], volumes:[] };
   const cut=tfCutoff(tf);
   const startIso = cut || done.reduce((m,w)=> w.date<m?w.date:m, done[0].date);
-  let cur=weekStartDate(startIso); const end=weekStartDate(todayISO());
+  let cur=weekStartYmd(startIso); const end=weekStartYmd(todayISO());
   const buckets=[], idx={};
-  while(cur<=end && buckets.length<80){ const k=cur.toISOString().slice(0,10); idx[k]=buckets.length; buckets.push({k,count:0,vol:0}); cur.setDate(cur.getDate()+7); }
+  while(cur<=end && buckets.length<80){ idx[cur]=buckets.length; buckets.push({k:cur,count:0,vol:0}); cur=addDaysYmd(cur,7); }
   done.forEach(w=>{ if(cut && w.date<cut) return; const i=idx[weekKey(w.date)]; if(i!=null){ buckets[i].count++; buckets[i].vol+=workoutWork(w); } });
   return {
-    labels: buckets.map(b=>new Date(b.k+'T00:00:00').toLocaleDateString(undefined,{month:'short',day:'numeric'})),
+    labels: buckets.map(b=>{ const p=b.k.split('-').map(Number); return new Date(p[0],p[1]-1,p[2]).toLocaleDateString(undefined,{month:'short',day:'numeric'}); }),
     counts: buckets.map(b=>b.count),
     volumes: buckets.map(b=>Math.round(b.vol)),
   };
 }
 function weekStreak(){
   const wk=new Set(state.workouts.filter(w=>w.status==='completed'&&w.date).map(w=>weekKey(w.date)));
-  let cur=weekStartDate(todayISO()), streak=0;
-  if(!wk.has(cur.toISOString().slice(0,10))) cur.setDate(cur.getDate()-7); // grace: current week not done yet
-  while(wk.has(cur.toISOString().slice(0,10))){ streak++; cur.setDate(cur.getDate()-7); }
+  let cur=weekStartYmd(todayISO()), streak=0;
+  if(!wk.has(cur)) cur=addDaysYmd(cur, -7); // grace: current week not done yet
+  while(wk.has(cur)){ streak++; cur=addDaysYmd(cur, -7); }
   return streak;
 }
 /* ---------- Gamification: badges (Nike-Run-Club style, for lifting/movement) ---------- */
@@ -2105,12 +2576,15 @@ function computeBadges(src){
   const monCount={}; ws.forEach(w=>{ const k=(w.date||'').slice(0,7); monCount[k]=(monCount[k]||0)+1; });
   const ironMonth=Object.values(monCount).some(c=>c>=20);
   const bigDay=ws.reduce((m,w)=>Math.max(m,workoutVolume(w)),0);
-  const stats=allExerciseStats(ws);
-  const anyPR=stats.some(m=>m.points.some((p,i)=>i>0 && (p.weightPR||p.repsPR)));
-  const prWeeks=new Set(); stats.forEach(m=>m.points.forEach((p,i)=>{ if(i>0&&(p.weightPR||p.repsPR)) prWeeks.add(weekKey(p.date)); }));
-  const overload=stats.some(m=>{ const pts=m.points.filter(p=>p.maxWeight>0); return pts.length>=2 && pts[pts.length-1].maxWeight>=1.5*pts[0].maxWeight; });
-  const repGrowth=stats.some(m=>{ const pts=m.points.filter(p=>p.maxReps>0); return pts.length>=2 && pts[pts.length-1].maxReps>=Math.ceil(1.5*pts[0].maxReps); });
-  const maxSessions=stats.reduce((m,x)=>Math.max(m,x.sessions),0);
+  const statsAll=allExerciseStats(ws);
+  const maxWs=state.maxesFrom ? ws.filter(w=>!w.date || w.date>=state.maxesFrom) : ws;
+  const statsMax=allExerciseStats(maxWs);
+  const stats=statsAll;
+  const anyPR=statsMax.some(m=>m.points.some((p,i)=>i>0 && (p.weightPR||p.repsPR)));
+  const prWeeks=new Set(); statsMax.forEach(m=>m.points.forEach((p,i)=>{ if(i>0&&(p.weightPR||p.repsPR)) prWeeks.add(weekKey(p.date)); }));
+  const overload=statsMax.some(m=>{ const pts=m.points.filter(p=>p.maxWeight>0); return pts.length>=2 && pts[pts.length-1].maxWeight>=1.5*pts[0].maxWeight; });
+  const repGrowth=statsMax.some(m=>{ const pts=m.points.filter(p=>p.maxReps>0); return pts.length>=2 && pts[pts.length-1].maxReps>=Math.ceil(1.5*pts[0].maxReps); });
+  const maxSessions=statsAll.reduce((m,x)=>Math.max(m,x.sessions),0);
   const seedNames=['Legs & Functional Core','Upper Body & Toning','Chest & Arms','Back, Shoulders & Core'];
   const usedAllSeed=seedNames.every(n=>ws.some(w=>w.name===n));
   const u=state.unit;
@@ -2126,11 +2600,11 @@ function computeBadges(src){
   const bwReps     = bwStats.reduce((a,m)=>a+m.totalReps,0);
   const bwWork     = stats.filter(m=>m.type!=='weighted').reduce((a,m)=>a+m.totalWork,0);
   const bestSessionReps = ws.reduce((m,w)=>Math.max(m,workoutReps(w)),0);
-  const maxOneRm   = stats.reduce((m,x)=>Math.max(m,x.maxOneRm),0);
+  const maxOneRm   = statsMax.reduce((m,x)=>Math.max(m,x.maxOneRm),0);
   const exTried    = stats.length;
   const daysUsed   = new Set(ws.map(w=>(w.name||'').trim().toLowerCase()).filter(Boolean)).size;
   const trainDays  = dateSet.size;
-  const bwPRs      = stats.reduce((a,m)=>a+m.points.filter((p,i)=>i>0&&(p.sessionRepsPR||p.holdPR)).length,0);
+  const bwPRs      = statsMax.reduce((a,m)=>a+m.points.filter((p,i)=>i>0&&(p.sessionRepsPR||p.holdPR)).length,0);
 
   const out=[];
   const push=(...b)=>out.push(...b);
@@ -2815,6 +3289,15 @@ function openSettings(){
       <span>${ state.gas ? '<b class="text-white">Connected (hosted)</b>' : (state.apiUrl ? (state.online?'<b class="text-white">Connected</b>':'<b class="edge-text">Not reachable</b>') : '<b>Device-only</b>') }</span>
     </div>
 
+    ${ state.legacy ? '' : `<button onclick="resetMyMaxes()" class="w-full text-left chip rounded-xl px-3 py-3 mb-3 btn-press"><span class="block text-sm font-semibold">Reset my maxes</span><span class="block text-[11px] text-mute">${state.maxesFrom? 'Counting from '+esc(state.maxesFrom)+'. Tap to use your full history again.' : 'Forget the grey numbers. Every workout stays, including your workout count.'}</span></button>` }
+    ${ state.user && state.user.isOwner ? `<div class="chip rounded-xl p-3 mb-3">
+      <div class="text-[11px] font-bold tracking-widest text-mute mb-2">ADD SOMEONE</div>
+      <input id="newPersonName" placeholder="Name" class="field w-full p-3 text-base mb-2"/>
+      <input id="newPersonPin" inputmode="numeric" maxlength="3" placeholder="3-digit PIN" class="field w-full p-3 text-base mb-2"/>
+      <button onclick="addPerson()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Add them</button>
+    </div>` : '' }
+    ${ state.legacy ? '' : `<button onclick="switchPerson()" class="w-full chip rounded-xl py-3 mb-3 text-sm font-semibold btn-press">Switch person</button>` }
+
     <button onclick="openDataCheck()" class="w-full flex items-center justify-between chip rounded-xl px-3 py-3 mb-3 btn-press">
       <span class="text-sm font-semibold">Check my data</span>
       <span class="text-[11px] font-bold ${_anomCount()?'edge-text':'text-mute'}">${_anomCount()? _anomCount()+' to review' : 'All clear'}</span>
@@ -2869,7 +3352,7 @@ async function reloadFromCloud(silent){
 function onPhoneOnly(w){ return !!(w && (state.unsyncedIds||[]).indexOf(w.workoutId)>=0); }
 
 /* ---------- go ---------- */
-boot();
+if(typeof window!=='undefined') boot();
 </script>
 </body>
 </html>
