@@ -1555,13 +1555,13 @@ function previewBoot(which){
   }
   if(which==='-collapsed' || which==='-open'){
     const open=which==='-open';
-    state.days['Chest & Arms']={ name:'Chest & Arms', details:'Brace before the first rep. Stop when form breaks.', exercises:[
-      { name:'Incline Dumbbell Press', equipment:'Dumbbells', sets:2, repRange:'6-10', details:'Set the bench so the dumbbells start at your chest. Drive up without bouncing.', order:0 }
+    state.days['Lower Body A']={ name:'Lower Body A', details:'Set the seat, then push through the heels.', exercises:[
+      { name:'Leg Press', equipment:'Machine', sets:2, repRange:'5-8', details:'Feet mid-sled. Lower until the knees are comfortable, then drive the sled away.', order:0 }
     ]};
     if(open) _openDet['day-live']=true;
     if(open) _openDet['exdet-0']=true;
-    state.active={ workoutId:'live', date:todayISO(), name:'Chest & Arms', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
-      exercises:[{ name:'Incline Dumbbell Press', equipment:'Dumbbells', order:0, collapsed:!open, notes:'', details:'Set the bench so the dumbbells start at your chest. Drive up without bouncing.', repRange:'6-10', sets:[
+    state.active={ workoutId:'live', date:todayISO(), name:'Lower Body A', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
+      exercises:[{ name:'Leg Press', equipment:'Machine', order:0, collapsed:!open, notes:'', details:'Feet mid-sled. Lower until the knees are comfortable, then drive the sled away.', repRange:'5-8', sets:[
         {setNumber:1,weight:'50',reps:'8',unit:'lbs',completed:true},
         {setNumber:2,weight:'',reps:'',unit:'lbs',completed:false}
       ]}] };
@@ -1883,54 +1883,54 @@ function exerciseIconKey(name, equipment){
   return 'generic';
 }
 const EX_ICON={
-  squat:'<circle cx="16" cy="5.5" r="2"/><path d="M7 9.5h18M16 7.5V11M16 11l-6 6v8M16 11l6 6v8"/>',
-  hinge:'<circle cx="18" cy="7" r="2"/><path d="M18 9l-8 7M6 18h16M10 18v9M20 18v9"/>',
-  lunge:'<circle cx="13" cy="5.5" r="2"/><path d="M13 7.5v6L7 22M13 13l8 3 2 8M6 22h8"/>',
-  'leg-raise':'<circle cx="8" cy="18" r="2"/><path d="M10 18h8M18 18c5-1 8-6 8-11M18 18v7"/>',
-  'leg-press':'<path d="M5 20h12l3-9h7M7 20v5M15 20v5M20 8l7 4M18 13h10"/>',
-  climber:'<circle cx="9" cy="13" r="2"/><path d="M11 14l12 2M19 15l5 8M15 16l-3 8M21 11l6-5"/>',
-  'side-plank':'<circle cx="7" cy="18" r="2"/><path d="M9 18l16-7M21 13l3 9M12 17l-3 7"/>',
-  crunch:'<circle cx="9" cy="13" r="2"/><path d="M11 14c5 2 10 2 14-1M14 16c2 4 4 7 4 10"/>',
-  pullup:'<path d="M5 5h22"/><circle cx="16" cy="11" r="2"/><path d="M13 9.5V11M19 9.5V11M16 13v6M16 15l-5 7M16 15l5 7"/>',
-  row:'<circle cx="22" cy="8" r="2"/><path d="M21 10L12 16M5 18h14M11 17v10M18 17v10"/>',
-  'chest-row':'<path d="M4 16h16l3 2v3H7z"/><circle cx="24" cy="13" r="2"/><path d="M20 17l-8 2M8 15v7"/>',
-  'rev-fly':'<circle cx="16" cy="8" r="2"/><path d="M16 10l7 6M16 10L8 17M4 13l6 6M28 13l-6 6"/>',
-  kickback:'<circle cx="9" cy="9" r="2"/><path d="M11 11l8 6M19 17h9M14 15v9"/>',
-  'conc-curl':'<path d="M6 24h12"/><circle cx="20" cy="13" r="2"/><path d="M18 15l-6 7M10 18v7"/>',
-  hammer:'<circle cx="16" cy="6" r="2"/><path d="M16 8v14M14 22h4M11 27h10"/>',
-  'cable-curl':'<path d="M6 4v24M6 8h5"/><circle cx="16" cy="7" r="2"/><path d="M16 9c2 3 3 6 3 9v6M13 26h8"/>',
-  curl:'<circle cx="16" cy="6" r="2"/><path d="M16 8v7M16 15c5 0 7 3 7 6M11 27h10"/>',
-  arnold:'<circle cx="16" cy="8" r="2"/><path d="M16 10v8M10 8c2 3 4 4 6 4M22 8c-2 3-4 4-6 4M12 18l-2 8M20 18l2 8"/>',
-  lateral:'<circle cx="16" cy="8" r="2"/><path d="M16 10v9M5 15h22M8 15v3M24 15v3M13 19l-1 8M19 19l1 8"/>',
-  fly:'<path d="M4 20h14"/><circle cx="22" cy="16" r="2"/><path d="M20 18l-4 2M7 12c4 2 8 4 9 6"/>',
-  dip:'<path d="M7 7v18M25 7v18"/><circle cx="16" cy="11" r="2"/><path d="M16 13v6M11 14h10"/>',
-  diamond:'<circle cx="8" cy="15" r="2"/><path d="M10 16h14M22 16l2 3M14 16v7M18 20l2 2 2-2"/>',
-  pushup:'<circle cx="8" cy="15" r="2"/><path d="M10 16h15M23 16l3 3M14 16v7"/>',
-  'incline-db':'<path d="M4 24l12-8h8"/><circle cx="24" cy="12" r="2"/><path d="M16 18V12M20 16V10"/>',
-  incline:'<path d="M4 24l12-8h8"/><circle cx="24" cy="12" r="2"/><path d="M14 18h8"/>',
-  ohp:'<circle cx="16" cy="9" r="2"/><path d="M16 11v8M8 7v5M24 7v5M16 13l-6 4M16 13l6 4M12 19l-2 8M20 19l2 8"/>',
-  'press-db':'<path d="M4 20h16"/><circle cx="23" cy="16" r="2"/><path d="M20 18l-4 2M12 16V11M17 16V11"/>',
-  'press-machine':'<path d="M6 6v20M6 10h8M10 16h12M18 12v10"/><circle cx="20" cy="14" r="2"/>',
-  press:'<path d="M4 20h16"/><circle cx="23" cy="16" r="2"/><path d="M20 18l-6 2M8 16h10"/>',
-  'calf':'<circle cx="16" cy="6" r="2"/><path d="M16 8v11M11 19h10M8 27h16M13 19v5M19 19v5"/>',
-  'calf-machine':'<path d="M7 6v18M7 10h8"/><circle cx="18" cy="12" r="2"/><path d="M16 14v6h8M9 26h16M14 20v6"/>',
-  'hip-ab':'<path d="M5 18h12v7H7z"/><circle cx="12" cy="12" r="2"/><path d="M16 16l8-6M16 17l9 6"/>',
-  'hip-ad':'<path d="M5 18h12v7H7z"/><circle cx="12" cy="12" r="2"/><path d="M15 16l5 7M18 16l3 7"/>',
-  'leg-ext':'<path d="M5 16h11v8H7z"/><circle cx="12" cy="11" r="2"/><path d="M16 18h11M24 14v8"/>',
-  'leg-curl':'<path d="M5 14h12v7H7z"/><circle cx="12" cy="10" r="2"/><path d="M17 18c4 1 7 4 7 9"/>',
-  generic:'<circle cx="16" cy="7" r="2"/><path d="M16 9v8M16 13l-6 4M16 13l6 4M12 17l-2 8M20 17l2 8"/>'
+  squat:'<path d="M8 44h32" stroke-width="1.6"/><path d="M14 16h22"/><path d="M16 12v8M34 12v8"/><circle cx="26" cy="14" r="3.2"/><path d="M26 17v8"/><path d="M26 25l-9 8v11" stroke="#d8ff4f"/><path d="M26 25l8 7v12"/><path d="M40 36V24m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  hinge:'<path d="M6 44h36" stroke-width="1.6"/><circle cx="30" cy="12" r="3.2"/><path d="M28 15 16 26" stroke="#d8ff4f"/><path d="M8 28h22"/><path d="M10 24v8M28 24v8"/><path d="M14 28v16M24 28v16"/><path d="M36 30V18m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  lunge:'<path d="M6 44h36" stroke-width="1.6"/><circle cx="18" cy="10" r="3.2"/><path d="M18 13v10"/><path d="M18 23 8 36v8" stroke="#d8ff4f"/><path d="M18 23l12 6 3 15"/><path d="M34 28V16m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  'leg-raise':'<path d="M4 30h16"/><circle cx="10" cy="26" r="3"/><path d="M13 28h12"/><path d="M25 28c6-1 12-8 14-16" stroke="#d8ff4f"/><path d="M36 10l4 2-3 3" stroke="#d8ff4f"/>',
+  'leg-press':'<path d="M6 34h16v8H8z"/><path d="M8 34 6 16"/><circle cx="12" cy="16" r="3"/><path d="M12 19 10 30"/><path d="M16 30 30 20" stroke="#d8ff4f"/><path d="M30 20 38 12"/><path d="M26 8l16 12-2 10-16-12z"/><path d="M40 30l6 6m0 0-4 0m4 0 0-4" stroke="#d8ff4f"/>',
+  climber:'<path d="M4 40h40" stroke-width="1.6"/><circle cx="10" cy="18" r="3"/><path d="M13 20h18"/><path d="M22 22 16 40"/><path d="M26 21l8-8" stroke="#d8ff4f"/><path d="M30 16l4-2-1 4" stroke="#d8ff4f"/>',
+  'side-plank':'<circle cx="8" cy="28" r="3"/><path d="M11 27 34 16"/><path d="M30 18v12" stroke="#d8ff4f"/><path d="M16 24 12 40"/><path d="M34 14V6m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  crunch:'<path d="M6 36h14"/><circle cx="12" cy="22" r="3"/><path d="M15 24c8 3 16 3 22-2"/><path d="M20 26c3 5 5 8 6 12" stroke="#d8ff4f"/><path d="M34 18l6-2-2 5" stroke="#d8ff4f"/>',
+  pullup:'<path d="M6 6h36"/><path d="M14 6v6M34 6v6"/><circle cx="24" cy="16" r="3.2"/><path d="M20 14v4M28 14v4"/><path d="M24 19v8" stroke="#d8ff4f"/><path d="M24 23 16 36M24 23l8 13"/><path d="M38 20v10m0 0-3-3m3 3 3-3" stroke="#d8ff4f"/>',
+  row:'<circle cx="34" cy="12" r="3"/><path d="M32 15 18 26"/><path d="M8 30h16"/><path d="M10 26v8M22 26v8"/><path d="M16 30v12M26 28v14"/><path d="M20 22 12 18" stroke="#d8ff4f"/><path d="M14 16l-4 4 4 1" stroke="#d8ff4f"/>',
+  'chest-row':'<path d="M6 26h26l4 3v5H8z"/><circle cx="36" cy="20" r="3"/><path d="M33 23 28 28"/><path d="M18 28v8"/><path d="M22 24 10 20" stroke="#d8ff4f"/><path d="M12 16l-4 5 5 0" stroke="#d8ff4f"/><path d="M8 18h6M8 18c-2 1-3 2-3 4M14 18c2 1 3 2 3 4"/>',
+  'rev-fly':'<circle cx="30" cy="14" r="3"/><path d="M28 17 16 26"/><path d="M16 26 6 18" stroke="#d8ff4f"/><path d="M16 26l4 8v10"/><path d="M8 14l-2 4 4 1" stroke="#d8ff4f"/>',
+  kickback:'<circle cx="12" cy="14" r="3"/><path d="M14 17 26 26"/><path d="M22 28v12"/><path d="M26 24h12" stroke="#d8ff4f"/><path d="M34 20v8M40 20v8"/><path d="M36 18V10m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  'conc-curl':'<path d="M8 40h16"/><circle cx="28" cy="18" r="3"/><path d="M26 21 18 32"/><path d="M18 32v8"/><path d="M16 28c4 2 6 6 4 10" stroke="#d8ff4f"/><path d="M14 24h8M14 24c-2 2-2 4 0 6M22 24c2 2 2 4 0 6"/>',
+  hammer:'<circle cx="22" cy="10" r="3.2"/><path d="M22 13v10"/><path d="M22 23v10" stroke="#d8ff4f"/><path d="M18 33h8M16 33v6M26 33v6"/><path d="M16 40h12"/><path d="M30 28v8m0 0-3-3m3 3 3-3" stroke="#d8ff4f"/>',
+  'cable-curl':'<path d="M6 8v32h8V8z"/><path d="M8 26h4M8 30h4M8 34h4"/><path d="M10 8V5h16v8"/><circle cx="32" cy="16" r="3"/><path d="M30 19v8"/><path d="M26 14h6"/><path d="M30 27c4 1 6 4 5 8" stroke="#d8ff4f"/><path d="M38 30v8m0 0-3-3m3 3 3-3" stroke="#d8ff4f"/>',
+  curl:'<circle cx="20" cy="10" r="3.2"/><path d="M20 13v10"/><path d="M14 40h12"/><path d="M20 23c6 1 9 5 8 10" stroke="#d8ff4f"/><path d="M26 33h8M26 33c-1 2 0 4 2 5M34 33c1 2 0 4-2 5"/><path d="M36 24v8m0 0-3-3m3 3 3-3" stroke="#d8ff4f"/>',
+  arnold:'<circle cx="24" cy="14" r="3"/><path d="M24 17v9"/><path d="M24 26 18 40M24 26l6 14"/><path d="M16 16c3 3 6 4 8 4M32 12c-3 3-6 5-8 5" stroke="#d8ff4f"/><path d="M34 10l4-3-1 4" stroke="#d8ff4f"/>',
+  lateral:'<circle cx="24" cy="12" r="3"/><path d="M24 15v12"/><path d="M24 27 18 42M24 27l6 15"/><path d="M24 20H10" stroke="#d8ff4f"/><path d="M8 16v8M14 16v8"/><path d="M8 14 4 18l5 0" stroke="#d8ff4f"/>',
+  fly:'<path d="M4 30h22l6-4"/><circle cx="34" cy="22" r="3"/><path d="M32 25 26 30"/><path d="M14 20c6 2 10 6 12 10"/><path d="M10 16h8M10 16c-2 2-2 4 0 6M18 16c2 2 2 4 0 6" stroke="#d8ff4f"/>',
+  dip:'<path d="M8 8v32M40 8v32"/><path d="M8 16h6M40 16h-6"/><circle cx="24" cy="16" r="3"/><path d="M24 19v8"/><path d="M24 27 16 36M24 27l8 9" stroke="#d8ff4f"/><path d="M24 36v6m0 0-3-3m3 3 3-3" stroke="#d8ff4f"/>',
+  diamond:'<circle cx="10" cy="22" r="3"/><path d="M13 24h20"/><path d="M28 24 32 32"/><path d="M18 24v10"/><path d="M20 30h6l-3 4z" stroke-width="1.6"/><path d="M30 20v-6m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  pushup:'<circle cx="10" cy="22" r="3"/><path d="M13 24h22"/><path d="M30 24l4 6"/><path d="M18 24v12"/><path d="M34 18V10m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  'incline-db':'<path d="M4 40 22 24h14"/><circle cx="34" cy="18" r="3"/><path d="M32 21 26 28"/><path d="M22 26V16" stroke="#d8ff4f"/><path d="M18 14h8M18 14c-2 2-2 4 0 6M26 14c2 2 2 4 0 6"/><path d="M30 12V6m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  incline:'<path d="M4 40 22 24h16"/><circle cx="36" cy="18" r="3"/><path d="M34 21 28 28"/><path d="M16 30h14" stroke="#d8ff4f"/><path d="M14 28v-6M28 22v-6"/><path d="M32 14V8m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  ohp:'<circle cx="24" cy="16" r="3.2"/><path d="M24 19v10"/><path d="M24 29 18 42M24 29l6 13"/><path d="M16 12V6h6M28 12V6h6"/><path d="M18 8h4M30 8h4"/><path d="M24 12V6" stroke="#d8ff4f"/><path d="M36 8V2m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  'press-db':'<path d="M4 32h24"/><circle cx="34" cy="24" r="3"/><path d="M32 27 26 32"/><path d="M18 28V18" stroke="#d8ff4f"/><path d="M14 16h8M14 16c-2 2-2 4 0 6M22 16c2 2 2 4 0 6"/><path d="M26 16V10m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  'press-machine':'<path d="M8 6v36M8 14h10"/><circle cx="26" cy="20" r="3"/><path d="M24 23v8"/><path d="M18 22h16v8H20z"/><path d="M30 18h8" stroke="#d8ff4f"/><path d="M36 14v8m0 0-3-3m3 3 3-3" stroke="#d8ff4f"/>',
+  press:'<path d="M4 32h24"/><circle cx="34" cy="24" r="3"/><path d="M32 27 26 32"/><path d="M12 28h16" stroke="#d8ff4f"/><path d="M14 26v-8M26 22v-8"/><path d="M30 16V10m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  calf:'<path d="M8 44h32"/><circle cx="24" cy="10" r="3.2"/><path d="M24 13v14"/><path d="M24 27 20 36M24 27l4 9"/><path d="M16 36h16" stroke="#d8ff4f"/><path d="M14 44l4-8h12l4 8"/><path d="M34 28V18m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  'calf-machine':'<path d="M6 6v38M42 6v38"/><path d="M6 14h36"/><path d="M14 14v6h20v-6"/><circle cx="24" cy="22" r="3"/><path d="M24 25v10"/><path d="M18 40h12" stroke="#d8ff4f"/><path d="M10 44h28"/><path d="M14 44l4-6h12l4 6"/><path d="M34 32V22m0 0-3 3m3-3 3 3" stroke="#d8ff4f"/>',
+  'hip-ab':'<path d="M8 20h20v14H10z"/><path d="M12 20V10"/><circle cx="18" cy="12" r="3"/><path d="M18 15v8"/><path d="M18 26 8 16" stroke="#d8ff4f"/><path d="M18 26l12 2"/><path d="M6 14h6v6H6z" stroke="#d8ff4f"/><path d="M28 26h6v6h-6z"/><path d="M6 12 2 8m0 0 4 0M2 8v4" stroke="#d8ff4f"/>',
+  'hip-ad':'<path d="M8 20h20v14H10z"/><path d="M12 20V10"/><circle cx="18" cy="12" r="3"/><path d="M18 15v8"/><path d="M18 26 14 36" stroke="#d8ff4f"/><path d="M18 26l8 8"/><path d="M10 32h6v6h-6z" stroke="#d8ff4f"/><path d="M22 32h6v6h-6z"/><path d="M12 40l4-4m0 0 0 3m0-3 3 0" stroke="#d8ff4f"/>',
+  'leg-ext':'<path d="M6 18v16h16V18"/><path d="M8 34h18"/><circle cx="14" cy="16" r="3"/><path d="M14 19v12"/><path d="M20 30h10"/><path d="M30 30 42 18" stroke="#d8ff4f"/><path d="M36 14h8v8h-8z" stroke="#d8ff4f"/><path d="M40 16l4-4m0 0-4 0m4 0 0 4" stroke="#d8ff4f"/>',
+  'leg-curl':'<path d="M6 16v14h18V16"/><path d="M8 30h16"/><circle cx="14" cy="14" r="3"/><path d="M14 17v12"/><path d="M22 28h10"/><path d="M32 28l2 10-10 2" stroke="#d8ff4f"/><path d="M22 36h12v5H22z"/><path d="M24 42l-4 2m0 0 0-3m0 3 3 0" stroke="#d8ff4f"/>',
+  generic:'<circle cx="24" cy="10" r="3.2"/><path d="M24 13v12"/><path d="M24 18l-8 6M24 18l8 6"/><path d="M18 24l-3 14M30 24l3 14"/><path d="M8 44h32" stroke-width="1.6"/>'
 };
 function iconSvg(key, size){
-  const px=size||32;
-  return `<svg viewBox="0 0 32 32" width="${px}" height="${px}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${EX_ICON[key]||EX_ICON.generic}</svg>`;
+  const px=size||48;
+  return `<svg viewBox="0 0 48 48" width="${px}" height="${px}" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${EX_ICON[key]||EX_ICON.generic}</svg>`;
 }
 function exerciseIcon(name, equipment, size){ return iconSvg(exerciseIconKey(name, equipment), size); }
 function iconSheetHtml(){
   const cells=Object.keys(EX_ICON).map(key=>`<div class="flex flex-col items-center gap-1 text-white">
-    ${iconSvg(key, 32)}
+    ${iconSvg(key, 48)}
     <span class="text-[9px] text-mute text-center leading-tight">${esc(key)}</span>
   </div>`).join('');
-  return `<div class="px-4 pt-5 pb-8"><h1 class="font-display font-700 text-xl mb-4">Exercise icons</h1><div class="grid grid-cols-4 gap-3">${cells}</div></div>`;
+  return `<div class="px-4 pt-5 pb-8"><h1 class="font-display font-700 text-xl mb-4">Exercise icons</h1><div class="grid grid-cols-3 gap-4">${cells}</div></div>`;
 }
 function exerciseHead(e, i, open){
   const done=e.sets.filter(s=>s.completed).length, tot=e.sets.length;
@@ -1938,7 +1938,7 @@ function exerciseHead(e, i, open){
   const hint=open?'':collapsedHint(e, effectiveType(e));
   return `<div class="flex items-center gap-2">
     <button type="button" onclick="toggleCollapse(${i})" class="flex items-center gap-2 min-w-0 flex-1 text-left btn-press">
-      ${open?`<span class="text-white shrink-0">${exerciseIcon(e.name, e.equipment, 32)}</span>`:''}
+      ${open?`<span class="shrink-0 w-14 h-14 rounded-xl bg-panel2 border border-line flex items-center justify-center">${exerciseIcon(e.name, e.equipment, 48)}</span>`:''}
       <span class="min-w-0">
         <span class="font-display font-700 text-base truncate block">${esc(e.name)}</span>
         <span class="block text-[11px] text-mute mt-0.5 truncate">${open&&e.equipment?esc(e.equipment)+' · ':''}${done}/${tot} sets${targetLabel(e)?' · '+esc(targetLabel(e)):''}${hint?' · '+esc(hint):''}</span>

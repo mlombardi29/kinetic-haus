@@ -133,8 +133,9 @@ test('the same right-side chevron expands and collapses', () => {
   assert.equal(open.includes(mark), true);
   assert.equal(closed.includes('rotate-180'), false);
   assert.equal(open.includes('rotate-180'), true);
-  assert.equal(closed.includes('viewBox="0 0 32 32"'), false);
-  assert.equal(open.includes('viewBox="0 0 32 32"'), true);
+  assert.equal(closed.includes('viewBox="0 0 48 48"'), false);
+  assert.equal(open.includes('viewBox="0 0 48 48"'), true);
+  assert.equal(open.includes('w-14 h-14'), true);
   assert.equal(open.includes('m18 15'), false);
   const det = g.detailsBlock('Elbows pinned.', 'exdet-0');
   assert.match(det, /justify-between/);
