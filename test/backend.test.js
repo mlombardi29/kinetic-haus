@@ -248,6 +248,27 @@ test('the house card is counts only, Monday week, and a checked set counts', () 
   assert.match(nope.error, /Only Michael/);
 });
 
+test('the signed-in person is never the other person, and blank ids still count as Michael', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  const people = g.KH_SS.getSheetByName('People');
+  people._rows[1][0] = 'Michael';
+  g.post('saveWorkout', { workout: wo('blank', 'Squat', [{ completed: true }], { date: '2026-12-06' }) });
+  g.post('saveWorkout', { workout: wo('blank2', 'Bench Press', [{ completed: true }], { date: '2026-12-04' }) });
+  g.post('saveWorkout', { workout: wo('blank3', 'Row', [{ completed: true }], { date: '2026-12-02' }) });
+  const alone = g.post('getHouse', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(alone.others.length, 0);
+  assert.equal(alone.you.weekCount, 3);
+  g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  g.post('saveWorkout', { userId: 'lorenzo', pin: '222', workout: wo('lz', 'Curl', [{ completed: true }], { date: '2026-12-06' }) });
+  const mine = g.post('getHouse', { userId: 'Michael', pin: '111', today: '2026-12-06' });
+  assert.equal(mine.others.length, 1);
+  assert.equal(mine.others[0].name, 'Lorenzo');
+  assert.equal(mine.others[0].weekCount, 1);
+  assert.equal(mine.you.weekCount, 3);
+  assert.equal(JSON.stringify(mine.others).toLowerCase().includes('michael'), false);
+});
+
 test('a shared day is a copy: edits and unshare do not cross', () => {
   const g = load();
   g.post('setInitialPin', { userId: 'michael', newPin: '111' });

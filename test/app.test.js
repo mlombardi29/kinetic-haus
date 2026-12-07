@@ -10,7 +10,7 @@ function loadApp(){
   const main = scripts.find(s => s.includes('function boot'));
   const context = { console, setTimeout, clearTimeout, URL, URLSearchParams };
   vm.createContext(context);
-  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON };', context);
+  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger };', context);
   const g = context.__kh;
   g.state.workouts = [];
   g.state.maxesFrom = '';
@@ -95,6 +95,26 @@ test('the house card hides when you are the only person', () => {
   assert.equal(html.includes('Bench'), false);
 });
 
+test('the house card hides the signed-in person and is absent while logging', () => {
+  const g = loadApp();
+  g.state.legacy = false;
+  g.state.user = { userId: 'Michael', name: 'Michael' };
+  g.state.house = [{ name: 'Michael', userId: 'michael', trainedToday: true, weekCount: 3 }];
+  g.state.youWeek = 3;
+  assert.equal(g.houseCardHtml(false), '');
+  g.state.house = [
+    { name: 'Michael', userId: 'Michael', trainedToday: true, weekCount: 3 },
+    { name: 'Lorenzo', userId: 'lorenzo', trainedToday: true, weekCount: 1 }
+  ];
+  const card = g.houseCardHtml(false);
+  assert.match(card, /Lorenzo has already worked out today/);
+  assert.match(card, /worked out 1 time this week, you've worked out 3 times/);
+  assert.equal(card.toLowerCase().includes('michael has'), false);
+  g.state.active = { workoutId: 'w', name: 'Arms', status: 'in_progress', date: '2026-12-07', exercises: [], notes: '' };
+  const logger = g.viewLogger();
+  assert.equal(logger.includes('THE HOUSE'), false);
+});
+
 const LIVE_EXERCISES = [
   ['Squats',''], ['Romanian Deadlifts',''], ['Lunges',''], ['Leg Raises',''], ['Leg Presses',''],
   ['Mountain Climbers',''], ['Side Planks',''], ['Abdominal crunch',''], ['Chin-Ups',''],
@@ -133,9 +153,9 @@ test('the same right-side chevron expands and collapses', () => {
   assert.equal(open.includes(mark), true);
   assert.equal(closed.includes('rotate-180'), false);
   assert.equal(open.includes('rotate-180'), true);
-  assert.equal(closed.includes('viewBox="0 0 48 48"'), false);
-  assert.equal(open.includes('viewBox="0 0 48 48"'), true);
-  assert.equal(open.includes('w-14 h-14'), true);
+  assert.equal(closed.includes('viewBox="0 0 64 64"'), false);
+  assert.equal(open.includes('viewBox="0 0 64 64"'), true);
+  assert.equal(open.includes('w-16 h-16'), true);
   assert.equal(open.includes('m18 15'), false);
   const det = g.detailsBlock('Elbows pinned.', 'exdet-0');
   assert.match(det, /justify-between/);

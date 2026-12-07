@@ -171,8 +171,12 @@ function isOwner_(u){
   return v===true || String(v).toUpperCase()==='TRUE';
 }
 function isMichaelId_(id){
-  const s = String(id||'').toLowerCase();
-  return s==='' || s==='michael';
+  return canonUser_(id)==='michael';
+}
+function canonUser_(id){
+  const s = String(id==null?'':id).trim().toLowerCase();
+  if (!s || s==='michael') return 'michael';
+  return s;
 }
 function sameOwner_(rowUser, actor){
   if (!actor || actor.userId==='michael') return isMichaelId_(rowUser);
@@ -279,7 +283,11 @@ function getData_L(actor, today){
   if (actor) {
     out.user = publicUser_(actor.userId);
     out.shared = readSharedList_();
-    if (today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))) out.house = getHouse_L(actor, today).others;
+    if (today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))) {
+      const house = getHouse_L(actor, today);
+      out.house = house.others || [];
+      out.youWeek = house.you ? house.you.weekCount : 0;
+    }
   }
   return out;
 }
@@ -648,7 +656,7 @@ function getHouse_L(actor, today){
     if (!r.workoutId || !r.date) return;
     const date = ymd(r.date);
     if (date < start || date > end) return;
-    const uid = isMichaelId_(r.userId) ? 'michael' : String(r.userId);
+    const uid = canonUser_(r.userId);
     const key = uid+'|'+r.workoutId;
     if (!chosen[key]) chosen[key] = { uid:uid, date:date, done:false };
     if (isCompletedRow_(r)) chosen[key].done = true;
@@ -662,13 +670,16 @@ function getHouse_L(actor, today){
     if (c.date === today) tally[c.uid].today = true;
   });
   const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
-  const me = isMichaelId_(actor.userId) ? 'michael' : String(actor.userId);
+  const me = canonUser_(actor.userId);
+  const myName = String(actor.name||'').trim().toLowerCase();
   const others = [];
   people.forEach(function(p){
-    const id = String(p.userId);
+    const id = canonUser_(p.userId);
+    const name = String(p.name||'').trim().toLowerCase();
     if (id === me) return;
+    if (myName && name === myName) return;
     const t = tally[id] || { week:0, today:false };
-    others.push({ name:String(p.name||''), trainedToday:!!t.today, weekCount:t.week });
+    others.push({ name:String(p.name||''), userId:id, trainedToday:!!t.today, weekCount:t.week });
   });
   others.sort(function(a,b){ return a.name.localeCompare(b.name); });
   const mine = tally[me] || { week:0, today:false };
