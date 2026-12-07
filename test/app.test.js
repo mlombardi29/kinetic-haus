@@ -10,7 +10,7 @@ function loadApp(){
   const main = scripts.find(s => s.includes('function boot'));
   const context = { console, setTimeout, clearTimeout, URL, URLSearchParams };
   vm.createContext(context);
-  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num };', context);
+  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON };', context);
   const g = context.__kh;
   g.state.workouts = [];
   g.state.maxesFrom = '';
@@ -93,4 +93,51 @@ test('the house card hides when you are the only person', () => {
   assert.match(html, /Lorenzo has already worked out today/);
   assert.match(html, /you've worked out 0 times/);
   assert.equal(html.includes('Bench'), false);
+});
+
+const LIVE_EXERCISES = [
+  ['Squats',''], ['Romanian Deadlifts',''], ['Lunges',''], ['Leg Raises',''], ['Leg Presses',''],
+  ['Mountain Climbers',''], ['Side Planks',''], ['Abdominal crunch',''], ['Chin-Ups',''],
+  ['One-Arm Dumbbell Rows',''], ['Reverse Flies',''], ['Shoulder Press',''], ['Lateral Raises',''],
+  ['Russian Twists',''], ['Plank with Shoulder Taps',''], ['Dumbbell Press',''],
+  ['Incline Dumbbell Press',''], ['Dumbbell Flies',''], ['Bicep Curls',''], ['Incline Tricep Dips',''],
+  ['Hammer Curls',''], ['Diamond Push-Ups',''], ['Push-Ups',''], ['Incline Dumbbell Flies',''],
+  ['Dumbbell Concentration Curls',''], ['Tricep Kickbacks',''], ['Arnold Presses',''],
+  ['Cable Curl',''], ['Chest-Supported Row',''],
+  ['Calf Raises','Machine'], ['Hip Abduction (open legs)','Machine'], ['Hip Adduction (close legs)','Machine'],
+  ['Leg Press','Machine'], ['Seated Leg Curl','Machine'], ['Leg Extensions','Machine']
+];
+
+test('every live exercise gets a specific icon, and unknowns fall back', () => {
+  const g = loadApp();
+  const keys = LIVE_EXERCISES.map(([n,eq]) => g.exerciseIconKey(n, eq));
+  assert.equal(keys.includes('generic'), false);
+  assert.equal(g.exerciseIconKey('Calf Raises', 'Machine'), 'calf-machine');
+  assert.equal(g.exerciseIconKey('Calf Raises', ''), 'calf');
+  assert.equal(g.exerciseIconKey('Cable Curl', ''), 'cable-curl');
+  assert.equal(g.exerciseIconKey('Mystery Movement', ''), 'generic');
+  assert.equal(g.exerciseIconKey('Incline Dumbbell Press', 'Dumbbells'), 'incline-db');
+  assert.equal(g.EX_ICON.generic.includes('<path'), true);
+});
+
+test('the same right-side chevron expands and collapses', () => {
+  const g = loadApp();
+  const ex = { name:'Bicep Curl', equipment:'Dumbbells', collapsed:true, notes:'', sets:[{setNumber:1,weight:'',reps:'',completed:false}], details:'Elbows pinned.' };
+  g.state.active = { workoutId:'w', name:'Arms', exercises:[ex] };
+  g.state.days = { Arms:{ name:'Arms', details:'Warm up.', exercises:[] } };
+  const closed = g.exerciseCard(ex, 0);
+  ex.collapsed = false;
+  const open = g.exerciseCard(ex, 0);
+  const mark = 'm6 9 6 6 6-6';
+  assert.equal(closed.includes(mark), true);
+  assert.equal(open.includes(mark), true);
+  assert.equal(closed.includes('rotate-180'), false);
+  assert.equal(open.includes('rotate-180'), true);
+  assert.equal(closed.includes('viewBox="0 0 32 32"'), false);
+  assert.equal(open.includes('viewBox="0 0 32 32"'), true);
+  assert.equal(open.includes('m18 15'), false);
+  const det = g.detailsBlock('Elbows pinned.', 'exdet-0');
+  assert.match(det, /justify-between/);
+  assert.match(det, /toggleDet\('exdet-0'\)/);
+  assert.equal(det.indexOf('DETAILS') < det.indexOf(mark), true);
 });

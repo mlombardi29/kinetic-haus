@@ -1548,6 +1548,25 @@ function previewBoot(which){
     _newExSets=2; addExerciseByName('Bicep Curl');
     return;
   }
+  if(which==='-icons'){
+    $('#bottomNav').classList.add('hidden-imp');
+    $('#app').innerHTML=iconSheetHtml();
+    return;
+  }
+  if(which==='-collapsed' || which==='-open'){
+    const open=which==='-open';
+    state.days['Chest & Arms']={ name:'Chest & Arms', details:'Brace before the first rep. Stop when form breaks.', exercises:[
+      { name:'Incline Dumbbell Press', equipment:'Dumbbells', sets:2, repRange:'6-10', details:'Set the bench so the dumbbells start at your chest. Drive up without bouncing.', order:0 }
+    ]};
+    if(open) _openDet['day-live']=true;
+    if(open) _openDet['exdet-0']=true;
+    state.active={ workoutId:'live', date:todayISO(), name:'Chest & Arms', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
+      exercises:[{ name:'Incline Dumbbell Press', equipment:'Dumbbells', order:0, collapsed:!open, notes:'', details:'Set the bench so the dumbbells start at your chest. Drive up without bouncing.', repRange:'6-10', sets:[
+        {setNumber:1,weight:'50',reps:'8',unit:'lbs',completed:true},
+        {setNumber:2,weight:'',reps:'',unit:'lbs',completed:false}
+      ]}] };
+    state.view='logger'; render(); return;
+  }
   if(which==='-log'){
     state.active={ workoutId:'live', date:todayISO(), name:'Chest & Arms', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
       exercises:[{name:'Bicep Curl', equipment:'Dumbbells', order:0, collapsed:false, notes:'', sets:[
@@ -1792,41 +1811,152 @@ function exDetails(e){
   const hit=w ? lookupDayExercise(w, e) : null;
   return hit && hit.details ? String(hit.details) : '';
 }
-function detailsBlock(text, id){
-  if(!text || !String(text).trim()) return '';
-  return `<details class="mt-2 rounded-xl border border-line bg-panel2 px-3 py-2">
-    <summary class="text-[11px] font-bold tracking-widest text-mute cursor-pointer">DETAILS</summary>
-    <p class="text-sm text-white mt-2 whitespace-pre-wrap leading-snug">${esc(text)}</p>
-  </details>`;
+let _openDet={};
+function toggleDet(id){
+  _openDet[id]=!_openDet[id];
+  const box=document.querySelector('[data-det="'+id+'"]');
+  if(!box) return;
+  const body=box.querySelector('[data-detbody]');
+  const chev=box.querySelector('[data-detchev]');
+  if(body) body.classList.toggle('hidden-imp', !_openDet[id]);
+  if(chev) chev.classList.toggle('rotate-180', !!_openDet[id]);
 }
+function chevronMark(open){
+  return `<svg data-chev class="w-5 h-5 text-mute shrink-0 transition-transform ${open?'rotate-180':''}" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>`;
+}
+function disclosureRow(id, label, text, pad){
+  if(!text || !String(text).trim()) return '';
+  const open=!!_openDet[id];
+  return `<div data-det="${esc(id)}" class="${pad||'mt-2'} rounded-xl border border-line bg-panel2">
+    <button type="button" onclick="toggleDet('${String(id).replace(/'/g,'')}')" class="w-full flex items-center justify-between gap-2 px-3 py-2 btn-press text-left">
+      <span class="text-[11px] font-bold tracking-widest text-mute">${esc(label)}</span>
+      <span data-detchev class="inline-flex ${open?'rotate-180':''}">${chevronMark(false)}</span>
+    </button>
+    <p data-detbody class="px-3 pb-2 text-sm text-white whitespace-pre-wrap leading-snug ${open?'':'hidden-imp'}">${esc(text)}</p>
+  </div>`;
+}
+function detailsBlock(text, id){ return disclosureRow(id, 'DETAILS', text, 'mt-2'); }
 function dayDetailsBlock(w){
   const d=state.days && state.days[w.name];
   const text=(d && d.details) || w.dayDetails || '';
-  if(!String(text).trim()) return '';
-  return `<details class="mt-2 rounded-2xl border border-line bg-panel px-3 py-2.5">
-    <summary class="text-[11px] font-bold tracking-widest text-mute cursor-pointer">DETAILS</summary>
-    <p class="text-sm text-white mt-2 whitespace-pre-wrap leading-snug">${esc(text)}</p>
-  </details>`;
+  return disclosureRow('day-'+(w.workoutId||'day'), 'DETAILS', text, 'mt-2');
+}
+function normExName(name){ return String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim(); }
+function exerciseIconKey(name, equipment){
+  const n=normExName(name);
+  const eq=normExName(equipment||'');
+  const machine=/\bmachine\b/.test(eq)||/\bmachine\b/.test(n);
+  const db=/dumbbell/.test(eq)||/dumbbell/.test(n);
+  if(/hip abduction|open legs/.test(n)) return 'hip-ab';
+  if(/hip adduction|close legs/.test(n)) return 'hip-ad';
+  if(/calf/.test(n)) return machine?'calf-machine':'calf';
+  if(/leg extension/.test(n)) return 'leg-ext';
+  if(/leg curl/.test(n)) return 'leg-curl';
+  if(/leg press/.test(n)) return 'leg-press';
+  if(/romanian|deadlift|\brdl\b/.test(n)) return 'hinge';
+  if(/leg raise/.test(n)) return 'leg-raise';
+  if(/lunge/.test(n)) return 'lunge';
+  if(/squat/.test(n)) return 'squat';
+  if(/mountain climb/.test(n)) return 'climber';
+  if(/side plank/.test(n)) return 'side-plank';
+  if(/plank/.test(n)) return 'plank';
+  if(/russian/.test(n)) return 'twist';
+  if(/crunch|sit up|abdominal/.test(n)) return 'crunch';
+  if(/chin|pull up|pulldown/.test(n)) return 'pullup';
+  if(/chest supported/.test(n)) return 'chest-row';
+  if(/reverse fl|rear delt/.test(n)) return 'rev-fly';
+  if(/kickback/.test(n)) return 'kickback';
+  if(/concentration/.test(n)) return 'conc-curl';
+  if(/hammer/.test(n)) return 'hammer';
+  if(/cable/.test(n) && /curl/.test(n)) return 'cable-curl';
+  if(/curl/.test(n)) return 'curl';
+  if(/arnold/.test(n)) return 'arnold';
+  if(/lateral|front raise|raise/.test(n)) return 'lateral';
+  if(/fly|flies/.test(n)) return 'fly';
+  if(/dip/.test(n)) return 'dip';
+  if(/diamond/.test(n)) return 'diamond';
+  if(/push up|pushup/.test(n)) return 'pushup';
+  if(/incline/.test(n) && /press/.test(n)) return db?'incline-db':'incline';
+  if(/shoulder|overhead/.test(n) && /press/.test(n)) return 'ohp';
+  if(/press/.test(n)) return machine?'press-machine':(db?'press-db':'press');
+  if(/row/.test(n)) return 'row';
+  return 'generic';
+}
+const EX_ICON={
+  squat:'<circle cx="16" cy="5.5" r="2"/><path d="M7 9.5h18M16 7.5V11M16 11l-6 6v8M16 11l6 6v8"/>',
+  hinge:'<circle cx="18" cy="7" r="2"/><path d="M18 9l-8 7M6 18h16M10 18v9M20 18v9"/>',
+  lunge:'<circle cx="13" cy="5.5" r="2"/><path d="M13 7.5v6L7 22M13 13l8 3 2 8M6 22h8"/>',
+  'leg-raise':'<circle cx="8" cy="18" r="2"/><path d="M10 18h8M18 18c5-1 8-6 8-11M18 18v7"/>',
+  'leg-press':'<path d="M5 20h12l3-9h7M7 20v5M15 20v5M20 8l7 4M18 13h10"/>',
+  climber:'<circle cx="9" cy="13" r="2"/><path d="M11 14l12 2M19 15l5 8M15 16l-3 8M21 11l6-5"/>',
+  'side-plank':'<circle cx="7" cy="18" r="2"/><path d="M9 18l16-7M21 13l3 9M12 17l-3 7"/>',
+  crunch:'<circle cx="9" cy="13" r="2"/><path d="M11 14c5 2 10 2 14-1M14 16c2 4 4 7 4 10"/>',
+  pullup:'<path d="M5 5h22"/><circle cx="16" cy="11" r="2"/><path d="M13 9.5V11M19 9.5V11M16 13v6M16 15l-5 7M16 15l5 7"/>',
+  row:'<circle cx="22" cy="8" r="2"/><path d="M21 10L12 16M5 18h14M11 17v10M18 17v10"/>',
+  'chest-row':'<path d="M4 16h16l3 2v3H7z"/><circle cx="24" cy="13" r="2"/><path d="M20 17l-8 2M8 15v7"/>',
+  'rev-fly':'<circle cx="16" cy="8" r="2"/><path d="M16 10l7 6M16 10L8 17M4 13l6 6M28 13l-6 6"/>',
+  kickback:'<circle cx="9" cy="9" r="2"/><path d="M11 11l8 6M19 17h9M14 15v9"/>',
+  'conc-curl':'<path d="M6 24h12"/><circle cx="20" cy="13" r="2"/><path d="M18 15l-6 7M10 18v7"/>',
+  hammer:'<circle cx="16" cy="6" r="2"/><path d="M16 8v14M14 22h4M11 27h10"/>',
+  'cable-curl':'<path d="M6 4v24M6 8h5"/><circle cx="16" cy="7" r="2"/><path d="M16 9c2 3 3 6 3 9v6M13 26h8"/>',
+  curl:'<circle cx="16" cy="6" r="2"/><path d="M16 8v7M16 15c5 0 7 3 7 6M11 27h10"/>',
+  arnold:'<circle cx="16" cy="8" r="2"/><path d="M16 10v8M10 8c2 3 4 4 6 4M22 8c-2 3-4 4-6 4M12 18l-2 8M20 18l2 8"/>',
+  lateral:'<circle cx="16" cy="8" r="2"/><path d="M16 10v9M5 15h22M8 15v3M24 15v3M13 19l-1 8M19 19l1 8"/>',
+  fly:'<path d="M4 20h14"/><circle cx="22" cy="16" r="2"/><path d="M20 18l-4 2M7 12c4 2 8 4 9 6"/>',
+  dip:'<path d="M7 7v18M25 7v18"/><circle cx="16" cy="11" r="2"/><path d="M16 13v6M11 14h10"/>',
+  diamond:'<circle cx="8" cy="15" r="2"/><path d="M10 16h14M22 16l2 3M14 16v7M18 20l2 2 2-2"/>',
+  pushup:'<circle cx="8" cy="15" r="2"/><path d="M10 16h15M23 16l3 3M14 16v7"/>',
+  'incline-db':'<path d="M4 24l12-8h8"/><circle cx="24" cy="12" r="2"/><path d="M16 18V12M20 16V10"/>',
+  incline:'<path d="M4 24l12-8h8"/><circle cx="24" cy="12" r="2"/><path d="M14 18h8"/>',
+  ohp:'<circle cx="16" cy="9" r="2"/><path d="M16 11v8M8 7v5M24 7v5M16 13l-6 4M16 13l6 4M12 19l-2 8M20 19l2 8"/>',
+  'press-db':'<path d="M4 20h16"/><circle cx="23" cy="16" r="2"/><path d="M20 18l-4 2M12 16V11M17 16V11"/>',
+  'press-machine':'<path d="M6 6v20M6 10h8M10 16h12M18 12v10"/><circle cx="20" cy="14" r="2"/>',
+  press:'<path d="M4 20h16"/><circle cx="23" cy="16" r="2"/><path d="M20 18l-6 2M8 16h10"/>',
+  'calf':'<circle cx="16" cy="6" r="2"/><path d="M16 8v11M11 19h10M8 27h16M13 19v5M19 19v5"/>',
+  'calf-machine':'<path d="M7 6v18M7 10h8"/><circle cx="18" cy="12" r="2"/><path d="M16 14v6h8M9 26h16M14 20v6"/>',
+  'hip-ab':'<path d="M5 18h12v7H7z"/><circle cx="12" cy="12" r="2"/><path d="M16 16l8-6M16 17l9 6"/>',
+  'hip-ad':'<path d="M5 18h12v7H7z"/><circle cx="12" cy="12" r="2"/><path d="M15 16l5 7M18 16l3 7"/>',
+  'leg-ext':'<path d="M5 16h11v8H7z"/><circle cx="12" cy="11" r="2"/><path d="M16 18h11M24 14v8"/>',
+  'leg-curl':'<path d="M5 14h12v7H7z"/><circle cx="12" cy="10" r="2"/><path d="M17 18c4 1 7 4 7 9"/>',
+  generic:'<circle cx="16" cy="7" r="2"/><path d="M16 9v8M16 13l-6 4M16 13l6 4M12 17l-2 8M20 17l2 8"/>'
+};
+function iconSvg(key, size){
+  const px=size||32;
+  return `<svg viewBox="0 0 32 32" width="${px}" height="${px}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${EX_ICON[key]||EX_ICON.generic}</svg>`;
+}
+function exerciseIcon(name, equipment, size){ return iconSvg(exerciseIconKey(name, equipment), size); }
+function iconSheetHtml(){
+  const cells=Object.keys(EX_ICON).map(key=>`<div class="flex flex-col items-center gap-1 text-white">
+    ${iconSvg(key, 32)}
+    <span class="text-[9px] text-mute text-center leading-tight">${esc(key)}</span>
+  </div>`).join('');
+  return `<div class="px-4 pt-5 pb-8"><h1 class="font-display font-700 text-xl mb-4">Exercise icons</h1><div class="grid grid-cols-4 gap-3">${cells}</div></div>`;
+}
+function exerciseHead(e, i, open){
+  const done=e.sets.filter(s=>s.completed).length, tot=e.sets.length;
+  const allDone=tot>0 && done===tot;
+  const hint=open?'':collapsedHint(e, effectiveType(e));
+  return `<div class="flex items-center gap-2">
+    <button type="button" onclick="toggleCollapse(${i})" class="flex items-center gap-2 min-w-0 flex-1 text-left btn-press">
+      ${open?`<span class="text-white shrink-0">${exerciseIcon(e.name, e.equipment, 32)}</span>`:''}
+      <span class="min-w-0">
+        <span class="font-display font-700 text-base truncate block">${esc(e.name)}</span>
+        <span class="block text-[11px] text-mute mt-0.5 truncate">${open&&e.equipment?esc(e.equipment)+' · ':''}${done}/${tot} sets${targetLabel(e)?' · '+esc(targetLabel(e)):''}${hint?' · '+esc(hint):''}</span>
+      </span>
+    </button>
+    ${allDone?`<span class="w-5 h-5 rounded-full bg-white flex items-center justify-center shrink-0"><svg class="w-3.5 h-3.5 text-ink" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" d="m5 13 4 4L19 7"/></svg></span>`:''}
+    ${open?`<button type="button" onclick="event.stopPropagation();exMenu(${i})" class="w-8 h-8 rounded-full chip btn-press flex items-center justify-center text-mute shrink-0" aria-label="Exercise menu"><svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>`:''}
+    <button type="button" onclick="toggleCollapse(${i})" class="w-8 h-8 shrink-0 flex items-center justify-center btn-press" aria-label="${open?'Collapse exercise':'Expand exercise'}">${chevronMark(open)}</button>
+  </div>`;
 }
 function exerciseCard(e,i){
   const type=effectiveType(e);
   const done=e.sets.filter(s=>s.completed).length, tot=e.sets.length;
-  const allDone = tot>0 && done===tot;
 
   if(e.collapsed){
-    const hint=collapsedHint(e,type);
     return `<div class="card p-3" data-ex="${i}">
-      <button onclick="toggleCollapse(${i})" class="w-full flex items-center justify-between gap-2 text-left">
-        <div class="min-w-0">
-          <div class="font-display font-700 text-base truncate">${esc(e.name)}</div>
-          <div class="text-[11px] text-mute mt-0.5">${done}/${tot} sets${targetLabel(e)?' · '+esc(targetLabel(e)):''}${hint?' · '+esc(hint):''}</div>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          ${allDone?`<span class="w-5 h-5 rounded-full bg-white flex items-center justify-center"><svg class="w-3.5 h-3.5 text-ink" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" d="m5 13 4 4L19 7"/></svg></span>`:''}
-          <svg class="w-5 h-5 text-mute" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
-        </div>
-      </button>
-      ${ detailsBlock(exDetails(e), 'exdetc-'+i) }
+      ${exerciseHead(e,i,false)}
+      ${ detailsBlock(exDetails(e), 'exdet-'+i) }
     </div>`;
   }
 
@@ -1837,16 +1967,7 @@ function exerciseCard(e,i){
       ? `<div class="text-center">SET</div><div class="text-center">SEC</div><div class="text-center">✓</div>`
       : `<div class="text-center">SET</div><div class="text-center">REPS</div><div class="text-center">✓</div>`;
   return `<div class="card p-3" data-ex="${i}">
-    <div class="flex items-center justify-between gap-2">
-      <button onclick="toggleCollapse(${i})" class="flex items-center gap-1.5 min-w-0 text-left">
-        <svg class="w-4 h-4 text-mute shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m18 15-6-6-6 6"/></svg>
-        <span class="min-w-0"><span class="font-display font-700 text-base truncate block">${esc(e.name)}</span>${e.equipment?`<span class="block text-[10px] text-mute">${esc(e.equipment)}</span>`:''}</span>
-      </button>
-      <button onclick="exMenu(${i})" class="w-8 h-8 -my-1 rounded-full chip btn-press flex items-center justify-center text-mute shrink-0">
-        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
-      </button>
-    </div>
-    ${ targetLabel(e) ? `<div class="text-[11px] text-mute mt-1">Target <b class="text-white font-display">${esc(targetLabel(e))}</b> · ${tot} sets</div>` : '' }
+    ${exerciseHead(e,i,true)}
     ${ detailsBlock(exDetails(e), 'exdet-'+i) }
     <div id="exBest-${i}">${ exBestBar(e,i,type) }</div>
     <div class="grid ${cols} gap-2 mt-2 px-1 text-[9px] font-bold tracking-widest text-mute">${head}</div>
