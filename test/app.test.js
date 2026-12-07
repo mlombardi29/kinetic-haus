@@ -8,9 +8,17 @@ function loadApp(){
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(s => s[1]);
   const main = scripts.find(s => s.includes('function boot'));
-  const context = { console, setTimeout, clearTimeout, URL, URLSearchParams };
+  const bag = {};
+  const context = {
+    console, setTimeout, clearTimeout, URL, URLSearchParams,
+    sessionStorage: {
+      getItem(k){ return Object.prototype.hasOwnProperty.call(bag, k) ? bag[k] : null; },
+      setItem(k, v){ bag[k] = String(v); },
+      removeItem(k){ delete bag[k]; }
+    }
+  };
   vm.createContext(context);
-  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num };', context);
+  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession };', context);
   const g = context.__kh;
   g.state.workouts = [];
   g.state.maxesFrom = '';
@@ -93,4 +101,101 @@ test('the house card hides when you are the only person', () => {
   assert.match(html, /Lorenzo has already worked out today/);
   assert.match(html, /you've worked out 0 times/);
   assert.equal(html.includes('Bench'), false);
+});
+
+test('the house card hides the signed-in person and is absent while logging', () => {
+  const g = loadApp();
+  g.state.legacy = false;
+  g.state.user = { userId: 'Michael', name: 'Michael' };
+  g.state.house = [{ name: 'Michael', userId: 'michael', trainedToday: true, weekCount: 3 }];
+  g.state.youWeek = 3;
+  assert.equal(g.houseCardHtml(false), '');
+  g.state.house = [
+    { name: 'Michael', userId: 'Michael', trainedToday: true, weekCount: 3 },
+    { name: 'Lorenzo', userId: 'lorenzo', trainedToday: true, weekCount: 1 }
+  ];
+  const card = g.houseCardHtml(false);
+  assert.match(card, /Lorenzo has already worked out today/);
+  assert.match(card, /worked out 1 time this week, you've worked out 3 times/);
+  assert.equal(card.toLowerCase().includes('michael has'), false);
+  g.state.active = { workoutId: 'w', name: 'Arms', status: 'in_progress', date: '2026-12-07', exercises: [], notes: '' };
+  const logger = g.viewLogger();
+  assert.equal(logger.includes('THE HOUSE'), false);
+});
+
+const LIVE_EXERCISES = [
+  ['Squats',''], ['Romanian Deadlifts',''], ['Lunges',''], ['Leg Raises',''], ['Leg Presses',''],
+  ['Mountain Climbers',''], ['Side Planks',''], ['Abdominal crunch',''], ['Chin-Ups',''],
+  ['One-Arm Dumbbell Rows',''], ['Reverse Flies',''], ['Shoulder Press',''], ['Lateral Raises',''],
+  ['Russian Twists',''], ['Plank with Shoulder Taps',''], ['Dumbbell Press',''],
+  ['Incline Dumbbell Press',''], ['Dumbbell Flies',''], ['Bicep Curls',''], ['Incline Tricep Dips',''],
+  ['Hammer Curls',''], ['Diamond Push-Ups',''], ['Push-Ups',''], ['Incline Dumbbell Flies',''],
+  ['Dumbbell Concentration Curls',''], ['Tricep Kickbacks',''], ['Arnold Presses',''],
+  ['Cable Curl',''], ['Chest-Supported Row',''],
+  ['Calf Raises','Machine'], ['Hip Abduction (open legs)','Machine'], ['Hip Adduction (close legs)','Machine'],
+  ['Leg Press','Machine'], ['Seated Leg Curl','Machine'], ['Leg Extensions','Machine']
+];
+
+test('every live exercise gets a specific icon, and unknowns fall back', () => {
+  const g = loadApp();
+  const keys = LIVE_EXERCISES.map(([n,eq]) => g.exerciseIconKey(n, eq));
+  assert.equal(keys.includes('generic'), false);
+  assert.equal(g.exerciseIconKey('Calf Raises', 'Machine'), 'calf-machine');
+  assert.equal(g.exerciseIconKey('Calf Raises', ''), 'calf');
+  assert.equal(g.exerciseIconKey('Cable Curl', ''), 'cable-curl');
+  assert.equal(g.exerciseIconKey('Mystery Movement', ''), 'generic');
+  assert.equal(g.exerciseIconKey('Incline Dumbbell Press', 'Dumbbells'), 'incline-db');
+  assert.equal(g.EX_ICON.generic.includes('<path'), true);
+});
+
+test('the share sheet lists other people, and a failed call keeps you signed in', () => {
+  const g = loadApp();
+  g.state.user = { userId: 'Michael', name: 'Michael', isOwner: true };
+  g.state.pin = '111';
+  g.state.people = [
+    { userId: 'Michael', name: 'Michael' },
+    { userId: 'lorenzo', name: 'Lorenzo' }
+  ];
+  const html = g.shareSheetHtml('Lower Body A');
+  assert.match(html, /Everyone/);
+  assert.match(html, /Lorenzo/);
+  assert.equal(html.includes('>Michael<'), false);
+  g.state.people = [{ userId: 'Michael', name: 'Michael' }];
+  const empty = g.shareSheetHtml('Legs');
+  assert.match(empty, /No one else is on Kinetic Haus yet/);
+  assert.match(empty, /Open Settings/);
+  g.saveSession();
+  const back = g.readSession();
+  assert.equal(back.userId, 'Michael');
+  assert.equal(back.pin, '111');
+  assert.equal(g.authFailureSignsOut({ ok: false, error: 'busy', offline: true }), false);
+  assert.equal(g.authFailureSignsOut({ ok: false, error: 'Wrong PIN' }), true);
+  assert.equal(g.friendlyError({ ok: false, error: 'busy' }).includes('busy'), true);
+  assert.equal(g.state.user.userId, 'Michael');
+  assert.equal(g.state.pin, '111');
+  g.clearSession();
+  assert.equal(g.readSession(), null);
+});
+
+test('the same right-side chevron expands and collapses', () => {
+  const g = loadApp();
+  const ex = { name:'Bicep Curl', equipment:'Dumbbells', collapsed:true, notes:'', sets:[{setNumber:1,weight:'',reps:'',completed:false}], details:'Elbows pinned.' };
+  g.state.active = { workoutId:'w', name:'Arms', exercises:[ex] };
+  g.state.days = { Arms:{ name:'Arms', details:'Warm up.', exercises:[] } };
+  const closed = g.exerciseCard(ex, 0);
+  ex.collapsed = false;
+  const open = g.exerciseCard(ex, 0);
+  const mark = 'm6 9 6 6 6-6';
+  assert.equal(closed.includes(mark), true);
+  assert.equal(open.includes(mark), true);
+  assert.equal(closed.includes('rotate-180'), false);
+  assert.equal(open.includes('rotate-180'), true);
+  assert.equal(closed.includes('viewBox="0 0 64 64"'), false);
+  assert.equal(open.includes('viewBox="0 0 64 64"'), true);
+  assert.equal(open.includes('w-16 h-16'), true);
+  assert.equal(open.includes('m18 15'), false);
+  const det = g.detailsBlock('Elbows pinned.', 'exdet-0');
+  assert.match(det, /justify-between/);
+  assert.match(det, /toggleDet\('exdet-0'\)/);
+  assert.equal(det.indexOf('DETAILS') < det.indexOf(mark), true);
 });

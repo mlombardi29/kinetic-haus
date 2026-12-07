@@ -248,6 +248,27 @@ test('the house card is counts only, Monday week, and a checked set counts', () 
   assert.match(nope.error, /Only Michael/);
 });
 
+test('the signed-in person is never the other person, and blank ids still count as Michael', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  const people = g.KH_SS.getSheetByName('People');
+  people._rows[1][0] = 'Michael';
+  g.post('saveWorkout', { workout: wo('blank', 'Squat', [{ completed: true }], { date: '2026-12-06' }) });
+  g.post('saveWorkout', { workout: wo('blank2', 'Bench Press', [{ completed: true }], { date: '2026-12-04' }) });
+  g.post('saveWorkout', { workout: wo('blank3', 'Row', [{ completed: true }], { date: '2026-12-02' }) });
+  const alone = g.post('getHouse', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(alone.others.length, 0);
+  assert.equal(alone.you.weekCount, 3);
+  g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  g.post('saveWorkout', { userId: 'lorenzo', pin: '222', workout: wo('lz', 'Curl', [{ completed: true }], { date: '2026-12-06' }) });
+  const mine = g.post('getHouse', { userId: 'Michael', pin: '111', today: '2026-12-06' });
+  assert.equal(mine.others.length, 1);
+  assert.equal(mine.others[0].name, 'Lorenzo');
+  assert.equal(mine.others[0].weekCount, 1);
+  assert.equal(mine.you.weekCount, 3);
+  assert.equal(JSON.stringify(mine.others).toLowerCase().includes('michael'), false);
+});
+
 test('a shared day is a copy: edits and unshare do not cross', () => {
   const g = load();
   g.post('setInitialPin', { userId: 'michael', newPin: '111' });
@@ -293,6 +314,36 @@ test('a shared day is a copy: edits and unshare do not cross', () => {
   assert.equal(lz.days.Arms.exercises[0].name, 'Hammer Curl');
   assert.equal(lz.days.Arms.details || '', '');
   assert.equal(lz.shared.length, 0);
+});
+
+test('a capitalized Michael can share, and only the chosen people see it', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  const people = g.KH_SS.getSheetByName('People');
+  people._rows[1][0] = 'Michael';
+  g.post('saveDay', { day: { name: 'Legs', exercises: [{ name: 'Squat', sets: 3, order: 0, equipment: 'Barbell' }] } });
+  const shared = g.post('shareDay', { userId: 'Michael', pin: '111', name: 'Legs', with: ['lorenzo'] });
+  assert.equal(shared.ok, true);
+  assert.equal(shared.shareId, 's_michael_legs');
+  g.post('addUser', { userId: 'Michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  g.post('addUser', { userId: 'Michael', pin: '111', name: 'Sam', newPin: '333' });
+  const lz = g.post('getData', { userId: 'lorenzo', pin: '222' });
+  assert.equal(lz.shared.some(s => s.title === 'Legs'), true);
+  const sam = g.post('getData', { userId: 'sam', pin: '333' });
+  assert.equal(sam.shared.some(s => s.title === 'Legs'), false);
+  const me = g.post('getData', { userId: 'Michael', pin: '111' });
+  assert.equal(me.days.Legs.exercises[0].name, 'Squat');
+  assert.equal(me.shared.some(s => s.title === 'Legs'), true);
+  const all = g.post('shareDay', { userId: 'Michael', pin: '111', name: 'Legs' });
+  assert.equal(all.ok, true);
+  const samAll = g.post('getData', { userId: 'sam', pin: '333' });
+  assert.equal(samAll.shared.some(s => s.shareId === all.shareId), true);
+  const sh = g.KH_SS.getSheetByName('Shared');
+  sh._rows.forEach((r, i) => { if (i > 0 && r[0]) r[12] = ''; });
+  const legacy = g.post('getData', { userId: 'sam', pin: '333' });
+  assert.equal(legacy.shared.some(s => s.title === 'Legs'), true);
+  const headers = sh._rows[0];
+  assert.equal(headers[headers.length - 1], 'audience');
 });
 
 test('opening the app takes a Logs backup, and a second open the same week does not add another', () => {

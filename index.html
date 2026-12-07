@@ -108,7 +108,8 @@
   @keyframes toastIn{ from{opacity:0; transform:translateY(12px);} to{opacity:1; transform:none;} }
 
   .modal-back{ animation:fade .2s ease both; }
-  .sheet{ animation:sheetUp .3s cubic-bezier(.22,1,.36,1) both; }
+  .sheet{ animation:sheetUp .28s cubic-bezier(.22,1,.36,1) both; }
+  .dialog-in{ animation:fade .18s ease both; }
   @keyframes sheetUp{ from{transform:translateY(100%);} to{transform:none;} }
 
   .hidden-imp{ display:none!important; }
@@ -144,7 +145,7 @@
 </nav>
 
 <!-- Toast + modal containers -->
-<div id="toast" class="fixed left-1/2 -translate-x-1/2 bottom-24 z-[60] pointer-events-none"></div>
+<div id="toast" class="fixed left-1/2 -translate-x-1/2 top-4 z-[70] w-[min(92vw,24rem)] flex flex-col items-center pointer-events-none"></div>
 <div id="modalRoot" class="fixed inset-0 z-50 hidden-imp"></div>
 
 <script>
@@ -828,32 +829,58 @@ async function apiGet(){
   if(state.legacy || !state.user) return apiGetAction('getData');
   return apiPost('getData', { today: todayISO() });
 }
+function friendlyError(res){
+  const raw = (res && (res.error || res.message)) || '';
+  const e = String(raw);
+  if(e==='busy' || /lock/i.test(e)) return 'The Sheet is busy. Nothing was lost. Try again.';
+  if(e==='Day not found') return 'That day is not on the Sheet yet. It is still on this phone.';
+  if(res && res.offline) return e || 'Could not reach the Sheet. Nothing was lost.';
+  return e || 'Something went wrong. Nothing was lost.';
+}
+/* A wrong PIN on the sign-in screen is the only time we clear the session.
+   A busy Sheet, a timeout, or any other server error must not. */
+function authFailureSignsOut(res){
+  if(!res || res.offline) return false;
+  return res.error==='Wrong PIN' || res.error==='Unknown person' || res.error==='Choose a PIN first';
+}
 async function apiPost(action, payload){
   payload = authFields(payload || {});
-  if(state.gas){
-    const uid=payload.userId, pin=payload.pin;
-    switch(action){
-      case 'saveWorkout':   return await gasRun('saveWorkout', payload.workout, uid, pin);
-      case 'deleteWorkout': return await gasRun('deleteWorkout', payload.workoutId, uid, pin);
-      case 'saveDay':       return await gasRun('saveDay', payload.day, payload.oldName||'', uid, pin);
-      case 'deleteDay':     return await gasRun('deleteDay', payload.name, uid, pin);
-      case 'saveSettings':  return await gasRun('saveSettings', payload.settings, uid, pin);
-      case 'getData':       return await gasRun('getData', uid, pin, payload.today||'');
-      case 'listUsers':     return await gasRun('listUsers');
-      case 'setInitialPin': return await gasRun('setInitialPin', payload.userId, payload.newPin);
-      default:              return await gasRun('getData', uid, pin, payload.today||'');
+  try{
+    if(state.gas){
+      const uid=payload.userId, pin=payload.pin;
+      switch(action){
+        case 'saveWorkout':   return await gasRun('saveWorkout', payload.workout, uid, pin);
+        case 'deleteWorkout': return await gasRun('deleteWorkout', payload.workoutId, uid, pin);
+        case 'saveDay':       return await gasRun('saveDay', payload.day, payload.oldName||'', uid, pin);
+        case 'deleteDay':     return await gasRun('deleteDay', payload.name, uid, pin);
+        case 'saveSettings':  return await gasRun('saveSettings', payload.settings, uid, pin);
+        case 'getData':       return await gasRun('getData', uid, pin, payload.today||'');
+        case 'listUsers':     return await gasRun('listUsers');
+        case 'setInitialPin': return await gasRun('setInitialPin', payload.userId, payload.newPin);
+        case 'shareDay':      return await gasRun('shareDay', payload.name, payload.with, uid, pin);
+        case 'unshareDay':    return await gasRun('unshareDay', payload.shareId, uid, pin);
+        case 'copySharedDay': return await gasRun('copySharedDay', payload.shareId, uid, pin);
+        case 'addUser':       return await gasRun('addUser', payload.name, payload.newPin, uid, pin);
+        case 'resetPin':      return await gasRun('resetPin', payload.targetUserId, payload.newPin, uid, pin);
+        case 'resetMaxes':    return await gasRun('resetMaxes', payload.date, uid, pin);
+        case 'getHouse':      return await gasRun('getHouse', payload.today||'', uid, pin);
+        default:              return { ok:false, error:'Unknown action: '+action };
+      }
     }
+    if(!state.apiUrl) return { ok:false, offline:true, error:'Could not reach the Sheet. Nothing was lost.' };
+    // text/plain avoids a CORS preflight that Apps Script can't answer
+    const r = await fetch(state.apiUrl, {
+      method:'POST',
+      headers:{ 'Content-Type':'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, ...payload }),
+      signal: abortAfter(20000)
+    });
+    if(!r.ok) return { ok:false, offline:true, error:'The Sheet did not answer. Nothing was lost.' };
+    return await r.json();
+  }catch(e){
+    const slow = e && (e.name==='AbortError' || e.name==='TimeoutError');
+    return { ok:false, offline:true, error: slow ? 'That took too long. Nothing was lost.' : 'Could not reach the Sheet. Nothing was lost.' };
   }
-  if(!state.apiUrl) return { ok:false, offline:true };
-  // text/plain avoids a CORS preflight that Apps Script can't answer
-  const r = await fetch(state.apiUrl, {
-    method:'POST',
-    headers:{ 'Content-Type':'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action, ...payload }),
-    signal: abortAfter(20000)
-  });
-  if(!r.ok) throw new Error('POST '+r.status);
-  return await r.json();
 }
 
 /* ---------- persistence helpers ---------- */
@@ -979,13 +1006,15 @@ function setSaveFlag(s){
   const el=$('#saveFlag'); if(!el) return;
   const map={ saving:['Saving…','text-mute'], saved:['Saved','accent-text'], local:['Not on the Sheet yet','text-mute'] };
   const [t,c]=map[s]||['',''];
-  el.className='text-[11px] font-semibold '+c;
+  el.className='text-center text-[11px] font-semibold h-4 leading-4 '+c;
   el.textContent=t;
 }
 
 /* ---------- toast ---------- */
 function toast(msg, kind='ok', ms=1900){
   const root=$('#toast');
+  if(!root) return;
+  root.innerHTML='';
   const color = kind==='err' ? 'border-red-500/50 text-red-300' : 'border-volt/40 accent-text';
   const el=document.createElement('div');
   el.className=`toast-in glass ${color} border px-4 py-2.5 rounded-full text-sm font-semibold mb-2 shadow-xl`;
@@ -1002,6 +1031,59 @@ function askToKeepData(){
   // It can still say no; the baked-in Sheet URL is the real safety net.
   try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
 }
+function saveSession(){
+  try{
+    if(typeof sessionStorage==='undefined') return;
+    if(state.legacy || !state.user || !state.pin){ sessionStorage.removeItem('kh_session'); return; }
+    sessionStorage.setItem('kh_session', JSON.stringify({
+      userId:state.user.userId, name:state.user.name||'', pin:state.pin, isOwner:!!state.user.isOwner
+    }));
+  }catch(e){}
+}
+function clearSession(){
+  try{ if(typeof sessionStorage!=='undefined') sessionStorage.removeItem('kh_session'); }catch(e){}
+}
+function readSession(){
+  try{
+    if(typeof sessionStorage==='undefined') return null;
+    const raw=sessionStorage.getItem('kh_session');
+    return raw ? JSON.parse(raw) : null;
+  }catch(e){ return null; }
+}
+function savePeopleCache(){
+  try{ Store.set('kh_people', JSON.stringify(state.people||[])); }catch(e){}
+}
+function loadPeopleCache(){
+  try{
+    const p=JSON.parse(Store.get('kh_people')||'[]');
+    if(Array.isArray(p) && p.length) state.people=p;
+  }catch(e){}
+}
+function signOutToLogin(msg){
+  clearSession();
+  state.user=null; state.pin=''; state.active=null; state.view='login';
+  _loginErr = msg || '';
+  state.loading=false;
+  render();
+}
+async function refreshSession(){
+  try{
+    const listed = await apiGetAction('listUsers');
+    if(listed && listed.ok && listed.users){ state.people=listed.users; savePeopleCache(); }
+    const data = await apiPost('getData', { today:todayISO() });
+    state.loading=false;
+    if(data && data.ok){ enterSession(data); return; }
+    if(authFailureSignsOut(data)){ signOutToLogin(data.error==='Wrong PIN'?'Wrong PIN':'Sign in again.'); return; }
+    state.online=false;
+    state.syncNote=friendlyError(data);
+    render();
+  }catch(e){
+    state.loading=false;
+    state.online=false;
+    state.syncNote='Could not reach the Sheet. Nothing was lost.';
+    render();
+  }
+}
 async function boot(){
   if(typeof location!=='undefined' && location.hash && location.hash.indexOf('#preview')===0){
     bindNav(); bindDelegation(); previewBoot(location.hash.slice('#preview'.length)); return;
@@ -1011,6 +1093,23 @@ async function boot(){
   askToKeepData();
   document.addEventListener('visibilitychange',()=>{ if(document.hidden) flushSaves(); });
   window.addEventListener('pagehide',()=>{ flushSaves(); });
+  window.addEventListener('unhandledrejection', ev=>{ if(ev && ev.preventDefault) ev.preventDefault(); });
+  const saved=readSession();
+  if(saved && saved.userId && saved.pin){
+    state.user={ userId:saved.userId, name:saved.name||'', isOwner:!!saved.isOwner };
+    state.pin=saved.pin;
+    state.legacy=false;
+    loadPeopleCache();
+    cacheLoad();
+    loadUnsynced();
+    state.view='home';
+    state.loading=!(Object.keys(state.days).length || state.workouts.length);
+    render();
+    state.gas = await waitForGAS();
+    if(!state.apiUrl && !state.gas) state.apiUrl=loadApiUrl();
+    await refreshSession();
+    return;
+  }
   state.loading=true;
   state.view='login';
   render();
@@ -1022,6 +1121,7 @@ async function boot(){
   state.loading=false;
   if(listed && listed.ok && listed.users){
     state.people=listed.users;
+    savePeopleCache();
     state.legacy=false;
     state.view='login';
     render();
@@ -1064,6 +1164,7 @@ function enterSession(data){
   state.user=data.user || state.user;
   state.maxesFrom=(data.user && data.user.maxesFrom) || (data.settings && data.settings.maxesFrom) || '';
   state.house=data.house || [];
+  if(data.youWeek!=null) state.youWeek=data.youWeek;
   state.shared=data.shared || [];
   cacheLoad();
   loadUnsynced();
@@ -1072,6 +1173,8 @@ function enterSession(data){
   if(saveQueue.size) flushSaves();
   state.view='home';
   state.loading=false;
+  state.syncNote='';
+  saveSession();
   render();
 }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
@@ -1162,6 +1265,7 @@ function applyCloud(data, pullUnit=true){
   if(data.settings && data.settings.maxesFrom!=null) state.maxesFrom=String(data.settings.maxesFrom||'');
   if(data.user) state.user=Object.assign({}, state.user||{}, data.user);
   if(data.house) state.house=data.house;
+  if(data.youWeek!=null) state.youWeek=data.youWeek;
   if(data.shared) state.shared=data.shared;
   state.workouts.forEach(w=>{ if(w.baseUpdatedAt==null) w.baseUpdatedAt=w.updatedAt||0; });
   // Cache the merged list BEFORE uploading, so a failed upload cannot drop
@@ -1219,7 +1323,11 @@ function bindDelegation(){
     else if(act==='pickEquip'){ if(_pendingEx){ _pendingEx.equip=val; addExerciseByName(_pendingEx.name); } }
     else if(act==='loginPick') pickLogin(val);
     else if(act==='editDay')  openDayEditor(val);
-    else if(act==='shareDay') shareDay(val);
+    else if(act==='openShare') openShareSheet(val);
+    else if(act==='sharePerson') toggleSharePerson(val);
+    else if(act==='shareEveryone') toggleShareEveryone();
+    else if(act==='confirmShare') confirmShare();
+    else if(act==='shareSettings'){ closeModal(); openSettings(); }
     else if(act==='copyShare') copyShare(val);
     else if(act==='unshare')  unshareDay(val);
     else if(act==='openEx')   openExercise(val);
@@ -1375,15 +1483,33 @@ function welcomeHtml(){
   }
   return `<p class="text-mute text-sm font-medium">${greeting()}</p><h1 class="font-display font-700 text-3xl mt-1 tracking-tight">Ready to <span class="accent-text">move</span>.</h1><p class="text-mute text-sm mt-2 leading-snug">Heaviest weight you can control. Reps until the next one would break form.</p>`;
 }
+function canonUserId(id){
+  const s=String(id||'').trim().toLowerCase();
+  if(!s || s==='michael') return 'michael';
+  return s;
+}
 function myWeekCount(){
   const start=weekStartYmd(todayISO()), end=addDaysYmd(start,6);
-  return state.workouts.filter(w=>{
-    if(!w.date || w.date<start || w.date>end) return false;
-    return (w.exercises||[]).some(e=>(e.sets||[]).some(s=>s.completed));
+  const local=state.workouts.filter(w=>{
+    if(!w || !w.date || w.date<start || w.date>end) return false;
+    return (w.exercises||[]).some(e=>(e.sets||[]).some(s=>s && (s.completed===true || String(s.completed).toUpperCase()==='TRUE')));
   }).length;
+  const server=Number(state.youWeek);
+  if(!isNaN(server) && server>local) return server;
+  return local;
+}
+function houseOthers(){
+  const meName=String(state.user&&state.user.name||'').trim().toLowerCase();
+  const meId=canonUserId(state.user&&state.user.userId);
+  return (state.house||[]).filter(o=>{
+    const n=String(o.name||'').trim().toLowerCase();
+    if(meName && n===meName) return false;
+    if(o.userId && canonUserId(o.userId)===meId) return false;
+    return true;
+  });
 }
 function houseCardHtml(compact){
-  const others=state.house||[];
+  const others=houseOthers();
   if(state.legacy || !state.user || !others.length) return '';
   const mine=myWeekCount();
   const blocks=others.map(o=>{
@@ -1439,7 +1565,11 @@ async function submitLogin(){
     state.pin=_loginPin;
     const data=await apiPost('getData', { today:todayISO(), userId:person.userId, pin:_loginPin });
     state.loading=false;
-    if(!data || data.ok===false){ state.user=null; state.pin=''; _loginErr=(data&&data.error)||'Wrong PIN'; _loginPin=''; render(); return; }
+    if(!data || data.ok===false){
+      state.loading=false; state.user=null; state.pin='';
+      _loginErr = authFailureSignsOut(data) ? ((data&&data.error)||'Wrong PIN') : friendlyError(data);
+      _loginPin=''; render(); return;
+    }
     _loginErr=''; _loginPin='';
     enterSession(data);
   }catch(e){
@@ -1457,7 +1587,7 @@ function viewShared(){
   </div>
   <div class="px-5 pt-4 space-y-3">${list.length? list.map(s=>`<div class="card p-4">
       <div class="flex items-start justify-between gap-2"><div><h3 class="font-display font-700 text-lg">${esc(s.title)}</h3><p class="text-xs text-mute mt-0.5">Shared by ${esc(s.ownerName)}</p></div>
-        ${s.ownerUserId===(state.user&&state.user.userId)?`<button data-act="unshare" data-val="${esc(s.shareId)}" class="chip text-xs font-bold px-3 py-2 rounded-lg btn-press">UNSHARE</button>`:''}
+        ${canonUserId(s.ownerUserId)===canonUserId(state.user&&state.user.userId)?`<button type="button" data-act="unshare" data-val="${esc(s.shareId)}" class="chip text-xs font-bold px-3 py-2 rounded-lg btn-press">UNSHARE</button>`:''}
       </div>
       ${ s.details ? `<p class="text-sm text-mute mt-2 whitespace-pre-wrap">${esc(s.details)}</p>` : '' }
       <div class="mt-2 space-y-1">${(s.exercises||[]).map(e=>`<div class="text-sm text-mute">${esc(e.name)} · ${esc(e.equipment||'no tool')} · ${e.sets} sets${(e.repRange||e.targetReps)?' · '+(e.repRange||e.targetReps):''}${e.details?' · has details':''}</div>`).join('')}</div>
@@ -1465,35 +1595,117 @@ function viewShared(){
     </div>`).join('') : `<div class="card p-6 text-center text-mute text-sm">Nothing shared yet. Open one of your days and tap Share.</div>`}
   </div>`;
 }
-async function shareDay(name){
-  const res=await apiPost('shareDay', { name });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not share','err'); return; }
-  const data=await apiPost('getData', { today:todayISO() });
-  if(data && data.ok) state.shared=data.shared||[];
-  toast('Shared with the house'); render();
+function otherPeople(){
+  const meId=canonUserId(state.user&&state.user.userId);
+  const meName=String(state.user&&state.user.name||'').trim().toLowerCase();
+  return (state.people||[]).filter(p=>{
+    if(canonUserId(p.userId)===meId) return false;
+    if(meName && String(p.name||'').trim().toLowerCase()===meName) return false;
+    return true;
+  });
+}
+let _shareDayName='', _shareWith={}, _shareEveryone=false, _shareErr='', _shareBusy=false, _shareOpen=false;
+function shareSheetHtml(name){
+  const others=otherPeople();
+  const box=(on)=>`<span class="w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${on?'bg-white border-white':'border-line'}">${on?'<svg class="w-4 h-4 text-ink" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m5 13 4 4L19 7"/></svg>':''}</span>`;
+  const people=others.length ? others.map(p=>{
+    const on=_shareEveryone || !!_shareWith[p.userId];
+    return `<button type="button" data-act="sharePerson" data-val="${esc(p.userId)}" class="w-full flex items-center gap-3 py-3 text-left btn-press border-b border-line">${box(on)}<span class="font-display font-600">${esc(p.name)}</span></button>`;
+  }).join('') : `<p class="text-sm text-mute py-4">No one else is on Kinetic Haus yet; add people in Settings.</p>${state.user&&state.user.isOwner?'<button type="button" data-act="shareSettings" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Open Settings</button>':''}`;
+  const everyone=others.length?`<button type="button" data-act="shareEveryone" class="w-full flex items-center gap-3 py-3 text-left btn-press border-b border-line">${box(_shareEveryone)}<span class="font-display font-600">Everyone</span></button>`:'';
+  const canSend=others.length>0;
+  return `<h3 class="font-display font-700 text-xl">Share ${esc(name||'')}</h3>
+    <p class="text-sm text-mute mt-1">They get a copy of this day. Not your logs or maxes.</p>
+    <div class="mt-2">${everyone}${people}</div>
+    ${_shareErr?`<p class="text-sm text-red-300 mt-3">${esc(_shareErr)}</p>`:''}
+    ${canSend?`<button type="button" data-act="confirmShare" ${_shareBusy?'disabled':''} class="mt-4 w-full rounded-2xl py-4 font-display font-700 text-ink btn-press" style="background:#fff;${_shareBusy?'opacity:.6':''}">${_shareBusy?'Sharing…':'Share'}</button>`:''}`;
+}
+function renderShareSheet(){
+  const toastRoot=document.getElementById('toast');
+  if(toastRoot) toastRoot.innerHTML='';
+  const html=shareSheetHtml(_shareDayName);
+  const box=document.getElementById('shareBody');
+  if(box){ box.innerHTML=html; return; }
+  modal(`<div id="shareBody" class="p-5">${html}</div>`,'sheet');
+}
+function openShareSheet(name){
+  _shareOpen=true; _shareDayName=name; _shareWith={}; _shareEveryone=false; _shareErr=''; _shareBusy=false;
+  renderShareSheet();
+  refreshPeopleList();
+}
+async function refreshPeopleList(){
+  try{
+    const res=await apiGetAction('listUsers');
+    if(!_shareOpen) return;
+    if(res && res.ok && res.users){ state.people=res.users; savePeopleCache(); renderShareSheet(); }
+  }catch(e){}
+}
+function toggleShareEveryone(){
+  _shareEveryone=!_shareEveryone;
+  if(_shareEveryone) _shareWith={};
+  _shareErr='';
+  renderShareSheet();
+}
+function toggleSharePerson(id){
+  if(_shareEveryone){ _shareEveryone=false; _shareWith={}; _shareWith[id]=true; }
+  else _shareWith[id]=!_shareWith[id];
+  _shareErr='';
+  renderShareSheet();
+}
+async function confirmShare(){
+  if(_shareBusy) return;
+  const name=_shareDayName;
+  const others=otherPeople();
+  let withWhom;
+  if(_shareEveryone) withWhom='everyone';
+  else {
+    const ids=others.filter(p=>_shareWith[p.userId]).map(p=>p.userId);
+    if(!ids.length){ _shareErr='Choose who can have this day.'; renderShareSheet(); return; }
+    withWhom=ids;
+  }
+  _shareBusy=true; _shareErr=''; renderShareSheet();
+  try{
+    const day=state.days[name];
+    if(day){
+      const saved=await apiPost('saveDay', { day, oldName:name });
+      if(!saved || saved.ok===false){ _shareBusy=false; _shareErr=friendlyError(saved); renderShareSheet(); return; }
+    }
+    const res=await apiPost('shareDay', { name, with:withWhom });
+    _shareBusy=false;
+    if(!res || res.ok===false){ _shareErr=friendlyError(res); renderShareSheet(); return; }
+    if(res.shared) state.shared=res.shared;
+    const who=_shareEveryone?'everyone':others.filter(p=>_shareWith[p.userId]).map(p=>p.name).join(' and ');
+    closeModal();
+    toast('Shared with '+who);
+  }catch(e){
+    _shareBusy=false;
+    _shareErr='Could not reach the Sheet. Nothing was lost.';
+    renderShareSheet();
+  }
 }
 async function unshareDay(shareId){
   const res=await apiPost('unshareDay', { shareId });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not unshare','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   state.shared=(state.shared||[]).filter(s=>s.shareId!==shareId);
   toast('Removed from the pool'); render();
 }
 async function copyShare(shareId){
   const res=await apiPost('copySharedDay', { shareId });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not add it','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   const data=await apiPost('getData', { today:todayISO() });
   if(data && data.ok){ state.days=data.days||state.days; state.shared=data.shared||state.shared; cacheSave(); }
   toast('Added '+((res&&res.name)||'that day')+' to your days');
   go('days');
 }
 function switchPerson(){
+  clearSession();
   state.user=null; state.pin=''; state.active=null; state.house=[]; state.workouts=[]; state.days={};
   closeModal(); state.view='login'; render();
 }
 async function resetMyMaxes(){
   const clearing=!!state.maxesFrom;
   const res=await apiPost('resetMaxes', { date: clearing ? 'clear' : todayISO() });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not reset','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   state.maxesFrom=res.maxesFrom||'';
   clearBestCache(); cacheSave();
   closeModal(); render();
@@ -1503,15 +1715,26 @@ async function addPerson(){
   const name=($('#newPersonName')&&$('#newPersonName').value||'').trim();
   const pin=($('#newPersonPin')&&$('#newPersonPin').value||'').trim();
   const res=await apiPost('addUser', { name, newPin: pin });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not add them','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   state.people.push({ userId:res.user.userId, name:res.user.name, needsPin:false });
+  savePeopleCache();
   closeModal(); toast(res.user.name+' can sign in');
+}
+async function resetSomeonePin(){
+  const who=($('#resetPinWho')&&$('#resetPinWho').value)||'';
+  const pin=($('#resetPinNew')&&$('#resetPinNew').value||'').trim();
+  if(!/^\d{3}$/.test(pin)){ toast('PIN must be 3 digits','err'); return; }
+  const res=await apiPost('resetPin', { targetUserId:who, newPin:pin });
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
+  const person=(state.people||[]).find(p=>p.userId===who);
+  toast((person?person.name:'Their')+' PIN was reset');
+  const box=$('#resetPinNew'); if(box) box.value='';
 }
 async function refreshHouse(){
   if(state.legacy || !state.user) return;
   try{
     const res=await apiPost('getHouse', { today:todayISO() });
-    if(res && res.ok){ state.house=res.others||[]; if(state.view==='home'||state.view==='logger') render(); }
+    if(res && res.ok){ state.house=res.others||[]; if(res.you) state.youWeek=res.you.weekCount; if(state.view==='home') render(); }
   }catch(e){}
 }
 function previewBoot(which){
@@ -1547,6 +1770,52 @@ function previewBoot(which){
     state.view='logger'; render();
     _newExSets=2; addExerciseByName('Bicep Curl');
     return;
+  }
+  if(which==='-home2'){
+    state.user={ userId:'michael', name:'Michael', welcome:'' };
+    state.house=[{ name:'Lorenzo', userId:'lorenzo', trainedToday:true, weekCount:1 }];
+    state.youWeek=3;
+    state.workouts=[];
+    state.days={ 'Lower Body A':{ name:'Lower Body A', exercises:[{name:'Leg Press', sets:2, equipment:'Machine', order:0}] } };
+    state.view='home'; render(); return;
+  }
+  if(which==='-homesolo'){
+    state.user={ userId:'michael', name:'Michael', welcome:'' };
+    state.house=[{ name:'Michael', userId:'Michael', trainedToday:true, weekCount:3 }];
+    state.youWeek=3;
+    state.workouts=[];
+    state.days={ 'Lower Body A':{ name:'Lower Body A', exercises:[{name:'Leg Press', sets:2, equipment:'Machine', order:0}] } };
+    state.view='home'; render(); return;
+  }
+  if(which==='-hip'){
+    state.days['Lower Body A']={ name:'Lower Body A', details:'', exercises:[
+      { name:'Hip Abduction (open legs)', equipment:'Machine', sets:1, repRange:'5-10', details:'Sit tall. Press the pads apart.', order:0 }
+    ]};
+    _openDet['exdet-0']=true;
+    state.active={ workoutId:'live', date:todayISO(), name:'Lower Body A', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
+      exercises:[{ name:'Hip Abduction (open legs)', equipment:'Machine', order:0, collapsed:false, notes:'', details:'Sit tall. Press the pads apart.', repRange:'5-10', sets:[
+        {setNumber:1,weight:'',reps:'',unit:'lbs',completed:false}
+      ]}] };
+    state.view='logger'; render(); return;
+  }
+  if(which==='-icons'){
+    $('#bottomNav').classList.add('hidden-imp');
+    $('#app').innerHTML=iconSheetHtml();
+    return;
+  }
+  if(which==='-collapsed' || which==='-open'){
+    const open=which==='-open';
+    state.days['Lower Body A']={ name:'Lower Body A', details:'Set the seat, then push through the heels.', exercises:[
+      { name:'Leg Press', equipment:'Machine', sets:2, repRange:'5-8', details:'Feet mid-sled. Lower until the knees are comfortable, then drive the sled away.', order:0 }
+    ]};
+    if(open) _openDet['day-live']=true;
+    if(open) _openDet['exdet-0']=true;
+    state.active={ workoutId:'live', date:todayISO(), name:'Lower Body A', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
+      exercises:[{ name:'Leg Press', equipment:'Machine', order:0, collapsed:!open, notes:'', details:'Feet mid-sled. Lower until the knees are comfortable, then drive the sled away.', repRange:'5-8', sets:[
+        {setNumber:1,weight:'50',reps:'8',unit:'lbs',completed:true},
+        {setNumber:2,weight:'',reps:'',unit:'lbs',completed:false}
+      ]}] };
+    state.view='logger'; render(); return;
   }
   if(which==='-log'){
     state.active={ workoutId:'live', date:todayISO(), name:'Chest & Arms', status:'in_progress', updatedAt:Date.now(), baseUpdatedAt:0,
@@ -1694,8 +1963,9 @@ function viewLogger(){
         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m15 6-6 6 6 6"/></svg>
       </button>
       <input id="woName" value="${esc(w.name)}" class="bg-transparent text-center font-display font-700 text-xl flex-1 min-w-0 outline-none" />
-      <div class="w-10 text-right"><span id="saveFlag" class="text-[11px] font-semibold text-mute"></span></div>
+      <div class="w-10 shrink-0"></div>
     </div>
+    <div id="saveFlag" class="text-center text-[11px] font-semibold text-mute h-4 leading-4"></div>
     <div class="flex items-center justify-center gap-4 mt-2 text-xs">
       <button onclick="pickDate()" class="text-mute btn-press flex items-center gap-1">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M7 3v3M17 3v3M4 8h16M5 5h14v15H5z"/></svg>
@@ -1707,7 +1977,6 @@ function viewLogger(){
       <span class="text-mute"><b id="statVol" class="accent-text font-display">${fmtVol(workoutWork(w))}</b> ${state.unit}</span>
     </div>
     <div id="dayCmp" class="mt-2">${dayCmpHtml(w)}</div>
-    ${houseCardHtml(true)}
     ${ done ? `<div class="mt-2 text-center text-[11px] font-bold tracking-widest text-mute">EDITING COMPLETED WORKOUT</div>`:'' }
   </div>
 
@@ -1792,41 +2061,355 @@ function exDetails(e){
   const hit=w ? lookupDayExercise(w, e) : null;
   return hit && hit.details ? String(hit.details) : '';
 }
-function detailsBlock(text, id){
-  if(!text || !String(text).trim()) return '';
-  return `<details class="mt-2 rounded-xl border border-line bg-panel2 px-3 py-2">
-    <summary class="text-[11px] font-bold tracking-widest text-mute cursor-pointer">DETAILS</summary>
-    <p class="text-sm text-white mt-2 whitespace-pre-wrap leading-snug">${esc(text)}</p>
-  </details>`;
+let _openDet={};
+function toggleDet(id){
+  _openDet[id]=!_openDet[id];
+  const box=document.querySelector('[data-det="'+id+'"]');
+  if(!box) return;
+  const body=box.querySelector('[data-detbody]');
+  const chev=box.querySelector('[data-detchev]');
+  if(body) body.classList.toggle('hidden-imp', !_openDet[id]);
+  if(chev) chev.classList.toggle('rotate-180', !!_openDet[id]);
 }
+function chevronMark(open){
+  return `<svg data-chev class="w-5 h-5 text-mute shrink-0 transition-transform ${open?'rotate-180':''}" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>`;
+}
+function disclosureRow(id, label, text, pad){
+  if(!text || !String(text).trim()) return '';
+  const open=!!_openDet[id];
+  return `<div data-det="${esc(id)}" class="${pad||'mt-2'} rounded-xl border border-line bg-panel2">
+    <button type="button" onclick="toggleDet('${String(id).replace(/'/g,'')}')" class="w-full flex items-center justify-between gap-2 px-3 py-2 btn-press text-left">
+      <span class="text-[11px] font-bold tracking-widest text-mute">${esc(label)}</span>
+      <span data-detchev class="inline-flex ${open?'rotate-180':''}">${chevronMark(false)}</span>
+    </button>
+    <p data-detbody class="px-3 pb-2 text-sm text-white whitespace-pre-wrap leading-snug ${open?'':'hidden-imp'}">${esc(text)}</p>
+  </div>`;
+}
+function detailsBlock(text, id){ return disclosureRow(id, 'DETAILS', text, 'mt-2'); }
 function dayDetailsBlock(w){
   const d=state.days && state.days[w.name];
   const text=(d && d.details) || w.dayDetails || '';
-  if(!String(text).trim()) return '';
-  return `<details class="mt-2 rounded-2xl border border-line bg-panel px-3 py-2.5">
-    <summary class="text-[11px] font-bold tracking-widest text-mute cursor-pointer">DETAILS</summary>
-    <p class="text-sm text-white mt-2 whitespace-pre-wrap leading-snug">${esc(text)}</p>
-  </details>`;
+  return disclosureRow('day-'+(w.workoutId||'day'), 'DETAILS', text, 'mt-2');
+}
+function normExName(name){ return String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim(); }
+function exerciseIconKey(name, equipment){
+  const n=normExName(name);
+  const eq=normExName(equipment||'');
+  const machine=/\bmachine\b/.test(eq)||/\bmachine\b/.test(n);
+  const db=/dumbbell/.test(eq)||/dumbbell/.test(n);
+  if(/hip abduction|open legs/.test(n)) return 'hip-ab';
+  if(/hip adduction|close legs/.test(n)) return 'hip-ad';
+  if(/calf/.test(n)) return machine?'calf-machine':'calf';
+  if(/leg extension/.test(n)) return 'leg-ext';
+  if(/leg curl/.test(n)) return 'leg-curl';
+  if(/leg press/.test(n)) return 'leg-press';
+  if(/romanian|deadlift|\brdl\b/.test(n)) return 'hinge';
+  if(/leg raise/.test(n)) return 'leg-raise';
+  if(/lunge/.test(n)) return 'lunge';
+  if(/squat/.test(n)) return 'squat';
+  if(/mountain climb/.test(n)) return 'climber';
+  if(/side plank/.test(n)) return 'side-plank';
+  if(/plank/.test(n)) return 'plank';
+  if(/russian/.test(n)) return 'twist';
+  if(/crunch|sit up|abdominal/.test(n)) return 'crunch';
+  if(/chin|pull up|pulldown/.test(n)) return 'pullup';
+  if(/chest supported/.test(n)) return 'chest-row';
+  if(/reverse fl|rear delt/.test(n)) return 'rev-fly';
+  if(/kickback/.test(n)) return 'kickback';
+  if(/concentration/.test(n)) return 'conc-curl';
+  if(/hammer/.test(n)) return 'hammer';
+  if(/cable/.test(n) && /curl/.test(n)) return 'cable-curl';
+  if(/curl/.test(n)) return 'curl';
+  if(/arnold/.test(n)) return 'arnold';
+  if(/lateral|front raise|raise/.test(n)) return 'lateral';
+  if(/fly|flies/.test(n)) return 'fly';
+  if(/dip/.test(n)) return 'dip';
+  if(/diamond/.test(n)) return 'diamond';
+  if(/push up|pushup/.test(n)) return 'pushup';
+  if(/incline/.test(n) && /press/.test(n)) return db?'incline-db':'incline';
+  if(/shoulder|overhead/.test(n) && /press/.test(n)) return 'ohp';
+  if(/press/.test(n)) return machine?'press-machine':(db?'press-db':'press');
+  if(/row/.test(n)) return 'row';
+  return 'generic';
+}
+const IC_W='#fff', IC_Y='#d8ff4f', IC_G='#8b8b96';
+function icLine(x1,y1,x2,y2,c,w){
+  return `<path d="M${x1} ${y1}L${x2} ${y2}" stroke="${c}" stroke-width="${w}" fill="none"/>`;
+}
+function icHead(x,y){ return `<circle cx="${x}" cy="${y}" r="6.4" fill="${IC_W}"/>`; }
+function icBody(x1,y1,x2,y2){ return icLine(x1,y1,x2,y2,IC_W,15); }
+function icLimb(x1,y1,x2,y2,hot){ return icLine(x1,y1,x2,y2,hot?IC_Y:IC_W,hot?11:9.5); }
+function icGear(d,w){ return `<path d="${d}" stroke="${IC_G}" stroke-width="${w||2.4}" fill="none"/>`; }
+function icArrow(d){ return `<path d="${d}" stroke="${IC_Y}" stroke-width="2.8" fill="none"/>`; }
+function icDir(x1,y1,x2,y2){
+  const dx=x2-x1, dy=y2-y1, L=Math.hypot(dx,dy)||1, ux=dx/L, uy=dy/L;
+  const hx=x2-ux*7, hy=y2-uy*7, px=-uy*3.8, py=ux*3.8, r=n=>Math.round(n*10)/10;
+  return icArrow(`M${r(x1)} ${r(y1)}L${r(x2)} ${r(y2)}M${r(x2)} ${r(y2)}L${r(hx+px)} ${r(hy+py)}M${r(x2)} ${r(y2)}L${r(hx-px)} ${r(hy-py)}`);
+}
+function icUp(x,y){ return icDir(x, y+13, x, y); }
+function icDb(x,y,rot){
+  const tf=rot?` transform="rotate(${rot} ${x} ${y})"`:'';
+  return `<g stroke="${IC_G}" fill="none" stroke-linecap="round"${tf}><path d="M${x-9} ${y}h18" stroke-width="2.6"/><path d="M${x-9} ${y-4.4}v8.8M${x-5.5} ${y-6.2}v12.4M${x+5.5} ${y-6.2}v12.4M${x+9} ${y-4.4}v8.8" stroke-width="2.4"/></g>`;
+}
+function icBar(x1,y,x2){
+  return icGear(`M${x1+6} ${y}H${x2-6}`,2.8)+icGear(`M${x1} ${y-5.2}v10.4M${x1+3.8} ${y-7}v14M${x2-3.8} ${y-7}v14M${x2} ${y-5.2}v10.4`,2.4);
+}
+function icPad(x,y,w,h){
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" stroke="${IC_G}" stroke-width="2.4" fill="none"/>`;
+}
+const EX_ICON={
+  squat:[
+    icBar(4,24,46),
+    icLimb(30,38,12,50,true), icLimb(12,50,10,58,false),
+    icLimb(30,38,46,50,false), icLimb(46,50,50,58,false),
+    icBody(30,24,30,38), icHead(34,14), icUp(54,30)
+  ].join(''),
+  hinge:[
+    icBar(2,42,26),
+    icLimb(28,40,24,58,false), icLimb(36,40,42,58,false),
+    icLine(50,16,26,38,IC_Y,15), icHead(54,12), icDir(30,36,48,16)
+  ].join(''),
+  lunge:[
+    icLimb(26,32,8,48,true), icLimb(8,48,6,58,false),
+    icLimb(26,32,44,42,false), icLimb(44,42,54,58,false),
+    icBody(26,16,26,32), icHead(26,8), icUp(48,14)
+  ].join(''),
+  'leg-raise':[
+    icGear('M2 50H32',4.5),
+    icBody(16,46,36,46), icHead(12,38),
+    icLimb(36,44,56,16,true), icDir(48,26,60,10)
+  ].join(''),
+  'leg-press':[
+    icGear('M6 26L22 48H40',5.5),
+    icGear('M16 54V60M32 54V60'),
+    '<g transform="rotate(38 50 18)"><rect x="38" y="11" width="24" height="12" rx="2.5" stroke="#8b8b96" stroke-width="2.6" fill="none"/></g>',
+    icLimb(24,48,42,38,true), icLimb(42,38,50,18,true),
+    icBody(14,32,22,48), icHead(16,20), icDir(46,28,60,14)
+  ].join(''),
+  climber:[
+    icGear('M2 56H62'),
+    icBody(16,28,46,32), icHead(12,22),
+    icLimb(20,30,16,50,false), icLimb(40,32,58,52,false),
+    icLimb(34,30,18,42,true), icDir(28,36,12,44)
+  ].join(''),
+  'side-plank':[
+    icBody(16,40,50,20), icHead(10,42),
+    icLimb(24,36,18,56,false), icLimb(42,28,42,10,true), icUp(54,12)
+  ].join(''),
+  crunch:[
+    icGear('M2 54H40',4),
+    icLine(20,34,42,46,IC_Y,14), icHead(16,26),
+    icLimb(42,46,58,36,false), icDir(22,32,10,20)
+  ].join(''),
+  pullup:[
+    icGear('M4 6H60',4), icGear('M16 6V16M48 6V16',3),
+    icLimb(22,16,32,30,true), icLimb(42,16,32,30,true),
+    icBody(32,28,32,44), icHead(32,24),
+    icLimb(32,44,22,58,false), icLimb(32,44,42,58,false), icUp(54,22)
+  ].join(''),
+  row:[
+    icBar(2,38,22),
+    icLimb(30,40,26,58,false), icLimb(38,40,46,58,false),
+    icBody(50,16,28,38), icHead(54,12),
+    icLimb(36,30,14,36,true), icDir(24,34,6,32)
+  ].join(''),
+  'chest-row':[
+    icGear('M4 48L42 28',5.5), icGear('M14 50V60M34 36V50'),
+    icBody(14,46,36,32), icHead(46,24),
+    icLimb(30,36,12,24,true), icDb(10,22), icDir(22,32,6,18)
+  ].join(''),
+  'rev-fly':[
+    icLimb(34,42,30,58,false), icLimb(40,42,48,58,false),
+    icBody(48,18,30,38), icHead(52,12),
+    icLimb(36,30,12,16,true), icDb(10,14), icDir(24,24,4,12)
+  ].join(''),
+  kickback:[
+    icLimb(28,40,24,58,false), icLimb(34,40,42,58,false),
+    icBody(16,18,34,36), icHead(14,12),
+    icLimb(34,30,50,24,true), icDb(52,22), icDir(40,28,60,18)
+  ].join(''),
+  'conc-curl':[
+    icGear('M4 58H30',4.5),
+    icLimb(32,38,14,52,false),
+    icBody(40,20,34,38), icHead(42,12),
+    icLimb(22,46,10,28,true), icDb(10,24), icUp(10,10)
+  ].join(''),
+  hammer:[
+    icLimb(32,38,24,58,false), icLimb(32,38,42,58,false),
+    icBody(32,18,32,38), icHead(32,10),
+    icLimb(32,26,16,40,true), icDb(14,44,80), icUp(14,26)
+  ].join(''),
+  'cable-curl':[
+    icGear('M3 16h14v42H3z'), icGear('M3 36h14M3 44h14M3 52h14'),
+    icGear('M10 16V6H30V18'),
+    icLimb(46,40,40,58,false), icLimb(46,40,54,58,false),
+    icBody(46,20,46,40), icHead(46,12),
+    icLimb(46,28,32,20,true), icGear('M28 18h10',3.2), icUp(40,12)
+  ].join(''),
+  curl:[
+    icLimb(28,38,20,58,false), icLimb(28,38,38,58,false),
+    icBody(28,18,28,38), icHead(28,10),
+    icLimb(28,26,42,16,true), icBar(34,14,60), icDir(44,20,56,10)
+  ].join(''),
+  arnold:[
+    icLimb(30,42,22,58,false), icLimb(30,42,40,58,false),
+    icBody(30,22,30,42), icHead(30,14),
+    icLimb(30,28,46,12,true), icDb(48,10), icArrow('M36 30c8-2 14-10 12-18')
+  ].join(''),
+  lateral:[
+    icLimb(36,40,28,58,false), icLimb(36,40,46,58,false),
+    icBody(36,18,36,40), icHead(36,10),
+    icLimb(36,26,14,26,true), icDb(10,26), icUp(10,12)
+  ].join(''),
+  fly:[
+    icGear('M4 48H48',5), icGear('M12 48V60M40 48V60'),
+    icBody(16,44,40,44), icHead(46,36),
+    icLimb(28,42,12,24,true), icDb(10,22), icDir(18,32,6,16)
+  ].join(''),
+  dip:[
+    icGear('M8 6V58M56 6V58',3.4), icGear('M8 22H20M56 22H44',3.2),
+    icLimb(32,28,16,22,true), icLimb(32,28,48,22,true),
+    icBody(32,24,32,40), icHead(32,16),
+    icLimb(32,40,24,58,false), icLimb(32,40,42,58,false), icUp(46,34)
+  ].join(''),
+  diamond:[
+    icGear('M2 52H62'),
+    icBody(16,34,46,36), icHead(10,28),
+    icLimb(46,36,58,42,false),
+    icLimb(26,36,34,50,true), icLimb(40,36,34,50,true),
+    icGear('M34 48l5 5-5 5-5-5z'), icUp(52,20)
+  ].join(''),
+  pushup:[
+    icGear('M2 52H62'),
+    icBody(16,34,44,36), icHead(10,28),
+    icLimb(44,36,58,40,false),
+    icLimb(24,36,16,50,true), icLimb(36,36,44,50,true), icUp(52,18)
+  ].join(''),
+  'incline-db':[
+    icGear('M4 58L44 30',5.5), icGear('M14 56V60M36 38V52'),
+    icBody(14,52,40,34), icHead(48,24),
+    icLimb(32,40,22,22,true), icDb(20,16), icUp(24,10)
+  ].join(''),
+  incline:[
+    icGear('M4 58L44 30',5.5), icGear('M14 56V60M36 38V52'),
+    icBody(14,52,40,34), icHead(48,24),
+    icLimb(28,44,18,28,true), icLimb(36,38,46,22,true),
+    icBar(10,18,54), icUp(32,10)
+  ].join(''),
+  ohp:[
+    icBar(10,8,54),
+    icLimb(32,32,18,12,true), icLimb(32,32,46,12,true),
+    icBody(32,26,32,44), icHead(32,18),
+    icLimb(32,44,24,58,false), icLimb(32,44,42,58,false), icUp(58,20)
+  ].join(''),
+  'press-db':[
+    icGear('M2 50H52',5), icGear('M12 50V60M42 50V60'),
+    icBody(14,46,42,46), icHead(48,38),
+    icLimb(28,44,22,26,true), icDb(20,18), icUp(16,10)
+  ].join(''),
+  'press-machine':[
+    icGear('M3 8h12v48H3z'), icGear('M3 30h12M3 38h12M3 46h12'),
+    icGear('M22 14V42H42',5), icGear('M30 48V60'),
+    icBody(26,22,32,42), icHead(24,16),
+    icLimb(32,30,48,24,true), icGear('M46 20h14',3.4), icDir(48,26,62,18)
+  ].join(''),
+  press:[
+    icGear('M2 50H52',5), icGear('M12 50V60M42 50V60'),
+    icBody(14,46,42,46), icHead(48,38),
+    icLimb(22,44,14,26,true), icLimb(32,44,40,26,true),
+    icBar(6,20,48), icUp(24,10)
+  ].join(''),
+  calf:[
+    icGear('M14 50H50',5), icGear('M20 50V60M44 50V60'),
+    icBody(32,16,32,34), icHead(32,8),
+    icLimb(32,34,24,46,true), icLimb(32,34,40,46,true), icUp(52,24)
+  ].join(''),
+  'calf-machine':[
+    icGear('M12 4V60M52 4V60M12 4H52'),
+    icGear('M18 18H48',6), icGear('M18 54H50',5),
+    icBody(32,32,32,46), icHead(32,26),
+    icLimb(32,46,30,54,false), icLimb(24,54,42,46,true), icUp(44,30)
+  ].join(''),
+  'hip-ab':[
+    icGear('M8 34H56',5.5), icGear('M18 34V14',3.4),
+    icBody(32,18,32,34), icHead(32,10),
+    icLimb(32,36,4,42,true), icLimb(32,36,60,42,true),
+    icPad(0,34,13,16), icPad(51,34,13,16),
+    icDir(14,38,1,32), icDir(50,38,63,32)
+  ].join(''),
+  'hip-ad':[
+    icGear('M8 34H56',5.5), icGear('M18 34V14',3.4),
+    icBody(32,18,32,34), icHead(32,10),
+    icLimb(32,36,27,58,true), icLimb(32,36,37,58,true),
+    icPad(18,48,11,13), icPad(35,48,11,13),
+    icDir(24,52,30,60), icDir(40,52,34,60)
+  ].join(''),
+  'leg-ext':[
+    icGear('M6 14V42H38',5.5), icGear('M16 48V60M30 48V60'),
+    icBody(14,20,18,40), icHead(14,12),
+    icLimb(20,42,36,44,false), icLimb(36,44,56,20,true),
+    icPad(48,14,14,12), icDir(50,28,62,12)
+  ].join(''),
+  'leg-curl':[
+    icGear('M6 16V38H44',5.5), icGear('M16 44V60M32 44V60'),
+    icBody(14,22,18,36), icHead(14,14),
+    icLimb(20,38,40,40,false), icLimb(40,40,32,56,true),
+    icPad(22,50,20,12), icDir(40,48,24,60)
+  ].join(''),
+  plank:[
+    icGear('M2 52H62'),
+    icBody(16,40,50,42), icHead(10,34),
+    icLimb(22,42,14,52,false), icLimb(50,42,60,52,false)
+  ].join(''),
+  twist:[
+    icGear('M6 50H38',5),
+    icLimb(24,42,14,58,false), icLimb(24,42,36,58,false),
+    icBody(24,22,24,42), icHead(24,14),
+    icLimb(24,30,44,22,true), icArrow('M38 14c12 2 14 16 2 20')
+  ].join(''),
+  generic:[
+    icLimb(32,26,16,36,false), icLimb(32,26,48,36,false),
+    icLimb(32,38,22,58,false), icLimb(32,38,42,58,false),
+    icBody(32,16,32,38), icHead(32,8)
+  ].join('')
+};
+function iconSvg(key, size){
+  const px=size||56;
+  return `<svg viewBox="0 0 64 64" width="${px}" height="${px}" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${EX_ICON[key]||EX_ICON.generic}</svg>`;
+}
+function exerciseIcon(name, equipment, size){ return iconSvg(exerciseIconKey(name, equipment), size); }
+function iconSheetHtml(){
+  const cells=Object.keys(EX_ICON).map(key=>`<div class="flex flex-col items-center gap-1 text-white">
+    ${iconSvg(key, 56)}
+    <span class="text-[9px] text-mute text-center leading-tight">${esc(key)}</span>
+  </div>`).join('');
+  return `<div class="px-4 pt-5 pb-8"><h1 class="font-display font-700 text-xl mb-4">Exercise icons</h1><div class="grid grid-cols-3 gap-4">${cells}</div></div>`;
+}
+function exerciseHead(e, i, open){
+  const done=e.sets.filter(s=>s.completed).length, tot=e.sets.length;
+  const allDone=tot>0 && done===tot;
+  const hint=open?'':collapsedHint(e, effectiveType(e));
+  return `<div class="flex items-center gap-2">
+    <button type="button" onclick="toggleCollapse(${i})" class="flex items-center gap-2 min-w-0 flex-1 text-left btn-press">
+      ${open?`<span class="shrink-0 w-16 h-16 rounded-xl bg-panel2 border border-line flex items-center justify-center">${exerciseIcon(e.name, e.equipment, 56)}</span>`:''}
+      <span class="min-w-0">
+        <span class="font-display font-700 text-base truncate block">${esc(e.name)}</span>
+        <span class="block text-[11px] text-mute mt-0.5 truncate">${open&&e.equipment?esc(e.equipment)+' · ':''}${done}/${tot} sets${targetLabel(e)?' · '+esc(targetLabel(e)):''}${hint?' · '+esc(hint):''}</span>
+      </span>
+    </button>
+    ${allDone?`<span class="w-5 h-5 rounded-full bg-white flex items-center justify-center shrink-0"><svg class="w-3.5 h-3.5 text-ink" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" d="m5 13 4 4L19 7"/></svg></span>`:''}
+    ${open?`<button type="button" onclick="event.stopPropagation();exMenu(${i})" class="w-8 h-8 rounded-full chip btn-press flex items-center justify-center text-mute shrink-0" aria-label="Exercise menu"><svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>`:''}
+    <button type="button" onclick="toggleCollapse(${i})" class="w-8 h-8 shrink-0 flex items-center justify-center btn-press" aria-label="${open?'Collapse exercise':'Expand exercise'}">${chevronMark(open)}</button>
+  </div>`;
 }
 function exerciseCard(e,i){
   const type=effectiveType(e);
   const done=e.sets.filter(s=>s.completed).length, tot=e.sets.length;
-  const allDone = tot>0 && done===tot;
 
   if(e.collapsed){
-    const hint=collapsedHint(e,type);
     return `<div class="card p-3" data-ex="${i}">
-      <button onclick="toggleCollapse(${i})" class="w-full flex items-center justify-between gap-2 text-left">
-        <div class="min-w-0">
-          <div class="font-display font-700 text-base truncate">${esc(e.name)}</div>
-          <div class="text-[11px] text-mute mt-0.5">${done}/${tot} sets${targetLabel(e)?' · '+esc(targetLabel(e)):''}${hint?' · '+esc(hint):''}</div>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          ${allDone?`<span class="w-5 h-5 rounded-full bg-white flex items-center justify-center"><svg class="w-3.5 h-3.5 text-ink" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" d="m5 13 4 4L19 7"/></svg></span>`:''}
-          <svg class="w-5 h-5 text-mute" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
-        </div>
-      </button>
-      ${ detailsBlock(exDetails(e), 'exdetc-'+i) }
+      ${exerciseHead(e,i,false)}
+      ${ detailsBlock(exDetails(e), 'exdet-'+i) }
     </div>`;
   }
 
@@ -1837,16 +2420,7 @@ function exerciseCard(e,i){
       ? `<div class="text-center">SET</div><div class="text-center">SEC</div><div class="text-center">✓</div>`
       : `<div class="text-center">SET</div><div class="text-center">REPS</div><div class="text-center">✓</div>`;
   return `<div class="card p-3" data-ex="${i}">
-    <div class="flex items-center justify-between gap-2">
-      <button onclick="toggleCollapse(${i})" class="flex items-center gap-1.5 min-w-0 text-left">
-        <svg class="w-4 h-4 text-mute shrink-0" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m18 15-6-6-6 6"/></svg>
-        <span class="min-w-0"><span class="font-display font-700 text-base truncate block">${esc(e.name)}</span>${e.equipment?`<span class="block text-[10px] text-mute">${esc(e.equipment)}</span>`:''}</span>
-      </button>
-      <button onclick="exMenu(${i})" class="w-8 h-8 -my-1 rounded-full chip btn-press flex items-center justify-center text-mute shrink-0">
-        <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
-      </button>
-    </div>
-    ${ targetLabel(e) ? `<div class="text-[11px] text-mute mt-1">Target <b class="text-white font-display">${esc(targetLabel(e))}</b> · ${tot} sets</div>` : '' }
+    ${exerciseHead(e,i,true)}
     ${ detailsBlock(exDetails(e), 'exdet-'+i) }
     <div id="exBest-${i}">${ exBestBar(e,i,type) }</div>
     <div class="grid ${cols} gap-2 mt-2 px-1 text-[9px] font-bold tracking-widest text-mute">${head}</div>
@@ -2267,8 +2841,8 @@ function viewDays(){
             <p class="text-mute text-xs mt-0.5">${d.exercises.length} exercises · ${d.exercises.reduce((a,e)=>a+(e.sets||0),0)} sets</p>
           </div>
           <div class="flex gap-2 shrink-0">
-            ${ state.legacy ? '' : `<button data-act="shareDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">SHARE</button>` }
-            <button data-act="editDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">EDIT</button>
+            ${ state.legacy ? '' : `<button type="button" data-act="openShare" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">SHARE</button>` }
+            <button type="button" data-act="editDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">EDIT</button>
           </div>
         </div>
         <div class="flex flex-wrap gap-1.5 mt-3">
@@ -3152,12 +3726,12 @@ function modal(inner, kind='center'){
       </div>`;
   } else {
     wrap=`<div class="modal-back fixed inset-0 bg-black/70 flex items-center justify-center p-4" onclick="if(event.target===this)closeModal()">
-        <div class="sheet w-full max-w-sm bg-panel border border-line rounded-3xl overflow-y-auto"
+        <div class="dialog-in w-full max-w-sm bg-panel border border-line rounded-3xl overflow-y-auto"
              style="max-height:88vh;max-height:88dvh;animation:fade .2s ease both">${inner}</div></div>`;
   }
   root.innerHTML=wrap;
 }
-function closeModal(){ const root=$('#modalRoot'); root.classList.add('hidden-imp'); root.innerHTML=''; }
+function closeModal(){ _shareOpen=false; const root=$('#modalRoot'); root.classList.add('hidden-imp'); root.innerHTML=''; }
 function confirm2(title,msg,confirmLabel,onYes){
   modal(`<div class="p-6">
     <h3 class="font-display font-700 text-xl">${esc(title)}</h3>
@@ -3350,7 +3924,14 @@ function openSettings(){
       <div class="text-[11px] font-bold tracking-widest text-mute mb-2">ADD SOMEONE</div>
       <input id="newPersonName" placeholder="Name" class="field w-full p-3 text-base mb-2"/>
       <input id="newPersonPin" inputmode="numeric" maxlength="3" placeholder="3-digit PIN" class="field w-full p-3 text-base mb-2"/>
-      <button onclick="addPerson()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Add them</button>
+      <button type="button" onclick="addPerson()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Add them</button>
+    </div>
+    <div class="chip rounded-xl p-3 mb-3">
+      <div class="text-[11px] font-bold tracking-widest text-mute mb-2">RESET A PIN</div>
+      ${ otherPeople().length ? `<select id="resetPinWho" class="field w-full p-3 text-base mb-2">${otherPeople().map(p=>`<option value="${esc(p.userId)}">${esc(p.name)}</option>`).join('')}</select>
+      <input id="resetPinNew" inputmode="numeric" maxlength="3" placeholder="New 3-digit PIN" class="field w-full p-3 text-base mb-2"/>
+      <button type="button" onclick="resetSomeonePin()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Reset PIN</button>`
+      : `<p class="text-sm text-mute">Add someone first, then you can set a new PIN for them.</p>` }
     </div>` : '' }
     ${ state.legacy ? '' : `<button onclick="switchPerson()" class="w-full chip rounded-xl py-3 mb-3 text-sm font-semibold btn-press">Switch person</button>` }
 
