@@ -14,7 +14,9 @@
  * Logs columns added at the END (old cells are not shifted):
  *   userId, equipment, revision
  * Days columns added at the END:
- *   userId, equipment, targetReps
+ *   userId, equipment, targetReps, repRange, details
+ * A day-level how-to is one extra row for that day with a blank exercise
+ * name and the text in details. It is not an exercise.
  * A blank userId is Michael. The phone app that is live today does not send
  * a userId; those calls keep reading and writing Michael's rows only.
  *
@@ -33,10 +35,10 @@ const SHEET_SHARED = 'Shared';
 const LOG_HEADERS = ['workoutId','date','workoutName','status','exercise','exerciseOrder',
   'setNumber','weight','reps','unit','completed','exerciseNotes','workoutNotes','updatedAt','collapsed',
   'userId','equipment','revision'];
-const DAY_HEADERS = ['dayName','exercise','defaultSets','order','userId','equipment','targetReps'];
+const DAY_HEADERS = ['dayName','exercise','defaultSets','order','userId','equipment','targetReps','repRange','details'];
 const SET_HEADERS = ['key','value'];
 const PEOPLE_HEADERS = ['userId','name','pin','welcome','maxesFrom','isOwner','unit','bodyWeight','typePrefs'];
-const SHARED_HEADERS = ['shareId','ownerUserId','ownerName','title','exercise','equipment','defaultSets','targetReps','order','sharedAt'];
+const SHARED_HEADERS = ['shareId','ownerUserId','ownerName','title','exercise','equipment','defaultSets','targetReps','order','sharedAt','repRange','details'];
 
 const STARTER_DAYS = [
   ['Legs & Functional Core', ['Squats:4','Romanian Deadlifts:3','Lunges:3','Leg Raises:3','Leg Presses:4','Mountain Climbers:3','Side Planks:3']],
@@ -485,11 +487,18 @@ function readDayMap_(rows){
   const dmap = {};
   rows.forEach(function(r){
     if (!r.dayName) return;
-    if (!dmap[r.dayName]) dmap[r.dayName] = { name:r.dayName, exercises:[] };
+    if (!dmap[r.dayName]) dmap[r.dayName] = { name:r.dayName, details:'', exercises:[] };
+    // A blank exercise name is the day's own how-to, not a movement.
+    if (!String(r.exercise||'').trim()){
+      if (String(r.details||'').trim()) dmap[r.dayName].details = String(r.details);
+      return;
+    }
     dmap[r.dayName].exercises.push({
       name:r.exercise, sets:Number(r.defaultSets)||1, order:Number(r.order)||0,
       equipment:String(r.equipment||''),
-      targetReps: r.targetReps==='' || r.targetReps==null ? '' : (Number(r.targetReps)||0)
+      targetReps: r.targetReps==='' || r.targetReps==null ? '' : (Number(r.targetReps)||0),
+      repRange: String(r.repRange||''),
+      details: String(r.details||'')
     });
   });
   Object.keys(dmap).forEach(function(n){ dmap[n].exercises.sort(function(a,b){ return a.order-b.order; }); });
@@ -510,8 +519,12 @@ function saveDay_L(day, actor, oldName){
   });
   const added = (day.exercises||[]).map(function(e,i){
     return [day.name, e.name||'', Number(e.sets)||1, (e.order!=null?e.order:i), uid, e.equipment||'',
-      e.targetReps===''||e.targetReps==null ? '' : Number(e.targetReps)];
+      e.targetReps===''||e.targetReps==null ? '' : Number(e.targetReps),
+      String(e.repRange||''), String(e.details||'')];
   });
+  if (String(day.details||'').trim()){
+    added.push([day.name, '', '', '', uid, '', '', '', String(day.details)]);
+  }
   rewriteBody_(sh, DAY_HEADERS, kept.concat(added));
   return { ok:true };
 }
@@ -549,14 +562,20 @@ function readSharedList_(){
     if (!map[r.shareId]){
       map[r.shareId] = {
         shareId:String(r.shareId), ownerUserId:String(r.ownerUserId||''), ownerName:String(r.ownerName||''),
-        title:String(r.title||''), sharedAt:String(r.sharedAt||''), exercises:[]
+        title:String(r.title||''), sharedAt:String(r.sharedAt||''), details:'', exercises:[]
       };
       order.push(r.shareId);
+    }
+    if (!String(r.exercise||'').trim()){
+      if (String(r.details||'').trim()) map[r.shareId].details = String(r.details);
+      return;
     }
     map[r.shareId].exercises.push({
       name:r.exercise, sets:Number(r.defaultSets)||1, order:Number(r.order)||0,
       equipment:String(r.equipment||''),
-      targetReps: r.targetReps===''||r.targetReps==null ? '' : (Number(r.targetReps)||0)
+      targetReps: r.targetReps===''||r.targetReps==null ? '' : (Number(r.targetReps)||0),
+      repRange: String(r.repRange||''),
+      details: String(r.details||'')
     });
   });
   return order.map(function(id){
@@ -577,8 +596,12 @@ function shareDay_L(actor, body){
   const now = Date.now();
   const added = day.exercises.map(function(e,i){
     return [shareId, actor.userId, actor.name||'', dayName, e.name||'', e.equipment||'', Number(e.sets)||1,
-      e.targetReps===''||e.targetReps==null?'':Number(e.targetReps), (e.order!=null?e.order:i), now];
+      e.targetReps===''||e.targetReps==null?'':Number(e.targetReps), (e.order!=null?e.order:i), now,
+      String(e.repRange||''), String(e.details||'')];
   });
+  if (String(day.details||'').trim()){
+    added.push([shareId, actor.userId, actor.name||'', dayName, '', '', '', '', '', now, '', String(day.details)]);
+  }
   rewriteBody_(sh, SHARED_HEADERS, kept.concat(added));
   return { ok:true, shareId:shareId };
 }
@@ -605,8 +628,8 @@ function copySharedDay_L(actor, body){
   let name = hit.title;
   let n = 2;
   while (mine[name]) { name = hit.title+' '+n; n++; }
-  saveDay_L({ name:name, exercises: hit.exercises.map(function(e,i){
-    return { name:e.name, sets:e.sets, order:i, equipment:e.equipment, targetReps:e.targetReps };
+  saveDay_L({ name:name, details: hit.details||'', exercises: hit.exercises.map(function(e,i){
+    return { name:e.name, sets:e.sets, order:i, equipment:e.equipment, targetReps:e.targetReps, repRange:e.repRange||'', details:e.details||'' };
   }) }, actor, '');
   return { ok:true, name:name };
 }

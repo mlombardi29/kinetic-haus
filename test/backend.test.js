@@ -254,28 +254,44 @@ test('a shared day is a copy: edits and unshare do not cross', () => {
   g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
   g.post('saveDay', { userId: 'michael', pin: '111', day: {
     name: 'Arms',
-    exercises: [{ name: 'Bicep Curl', sets: 2, order: 0, equipment: 'Dumbbells', targetReps: 8 }]
+    details: 'Warm up the elbows first.',
+    exercises: [{ name: 'Bicep Curl', sets: 2, order: 0, equipment: 'Dumbbells', targetReps: 8, repRange: '5-10', details: 'Elbows pinned. Stop at a clean miss.' }]
   }});
   const shared = g.post('shareDay', { userId: 'michael', pin: '111', name: 'Arms' });
   assert.equal(shared.ok, true);
   const copied = g.post('copySharedDay', { userId: 'lorenzo', pin: '222', shareId: shared.shareId });
   assert.equal(copied.name, 'Arms');
+  const freshCopy = g.post('getData', { userId: 'lorenzo', pin: '222' });
+  assert.equal(freshCopy.days.Arms.details, 'Warm up the elbows first.');
+  assert.equal(freshCopy.days.Arms.exercises[0].repRange, '5-10');
+  assert.equal(freshCopy.days.Arms.exercises[0].details, 'Elbows pinned. Stop at a clean miss.');
   g.post('saveDay', { userId: 'lorenzo', pin: '222', day: {
     name: 'Arms',
     exercises: [{ name: 'Hammer Curl', sets: 4, order: 0, equipment: 'Cable', targetReps: 12 }]
   }});
   const michael = g.post('getData', { userId: 'michael', pin: '111' });
+  assert.equal(michael.days.Arms.exercises.length, 1);
   assert.equal(michael.days.Arms.exercises[0].name, 'Bicep Curl');
   assert.equal(michael.days.Arms.exercises[0].equipment, 'Dumbbells');
+  assert.equal(michael.days.Arms.exercises[0].repRange, '5-10');
+  assert.equal(michael.days.Arms.exercises[0].details, 'Elbows pinned. Stop at a clean miss.');
+  assert.equal(michael.days.Arms.details, 'Warm up the elbows first.');
+  const headers = g.KH_SS.getSheetByName('Days')._rows[0];
+  assert.equal(headers.slice(-2).join(','), 'repRange,details');
   const pool = michael.shared.find(s => s.shareId === shared.shareId);
   assert.equal(pool.ownerName, 'Michael');
+  assert.equal(pool.exercises.length, 1);
   assert.equal(pool.exercises[0].name, 'Bicep Curl');
   assert.equal(pool.exercises[0].targetReps, 8);
+  assert.equal(pool.exercises[0].repRange, '5-10');
+  assert.equal(pool.exercises[0].details, 'Elbows pinned. Stop at a clean miss.');
+  assert.equal(pool.details, 'Warm up the elbows first.');
   const denied = g.post('unshareDay', { userId: 'lorenzo', pin: '222', shareId: shared.shareId });
   assert.equal(denied.ok, false);
   assert.equal(g.post('unshareDay', { userId: 'michael', pin: '111', shareId: shared.shareId }).ok, true);
   const lz = g.post('getData', { userId: 'lorenzo', pin: '222' });
   assert.equal(lz.days.Arms.exercises[0].name, 'Hammer Curl');
+  assert.equal(lz.days.Arms.details || '', '');
   assert.equal(lz.shared.length, 0);
 });
 

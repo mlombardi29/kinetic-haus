@@ -50,5 +50,8 @@ jobs:
           # files (including the old Index page) are kept. Only Code.gs is replaced.
           clasp pull
           cp Code.gs.ours Code.gs
+          # The moved page is built inside Code.gs. The old Index.html is a
+          # stale copy of the app and must not be pushed back up.
+          rm -f Index.html Index.js
           clasp push --force
           clasp deploy -i "$DEPLOYMENT_ID" -d "Kinetic Haus ${GITHUB_SHA::7}"

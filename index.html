@@ -1459,7 +1459,8 @@ function viewShared(){
       <div class="flex items-start justify-between gap-2"><div><h3 class="font-display font-700 text-lg">${esc(s.title)}</h3><p class="text-xs text-mute mt-0.5">Shared by ${esc(s.ownerName)}</p></div>
         ${s.ownerUserId===(state.user&&state.user.userId)?`<button data-act="unshare" data-val="${esc(s.shareId)}" class="chip text-xs font-bold px-3 py-2 rounded-lg btn-press">UNSHARE</button>`:''}
       </div>
-      <div class="mt-2 space-y-1">${(s.exercises||[]).map(e=>`<div class="text-sm text-mute">${esc(e.name)} · ${esc(e.equipment||'no tool')} · ${e.sets} sets${e.targetReps?' · '+e.targetReps+' reps':''}</div>`).join('')}</div>
+      ${ s.details ? `<p class="text-sm text-mute mt-2 whitespace-pre-wrap">${esc(s.details)}</p>` : '' }
+      <div class="mt-2 space-y-1">${(s.exercises||[]).map(e=>`<div class="text-sm text-mute">${esc(e.name)} · ${esc(e.equipment||'no tool')} · ${e.sets} sets${(e.repRange||e.targetReps)?' · '+(e.repRange||e.targetReps):''}${e.details?' · has details':''}</div>`).join('')}</div>
       <button data-act="copyShare" data-val="${esc(s.shareId)}" class="mt-3 w-full rounded-xl py-3 font-display font-700 text-ink btn-press" style="background:#fff">ADD TO MY DAYS</button>
     </div>`).join('') : `<div class="card p-6 text-center text-mute text-sm">Nothing shared yet. Open one of your days and tap Share.</div>`}
   </div>`;
@@ -1659,7 +1660,8 @@ function startFreeForm(){
 function startFromDay(name){
   const d=state.days[name]; if(!d) return;
   const exercises=(d.exercises||[]).slice().sort((a,b)=>a.order-b.order).map((e,i)=>({
-    name:e.name, order:i, notes:'', equipment:resolvedEquip(e.name, e.equipment), targetReps:e.targetReps||'',
+    name:e.name, order:i, notes:'', equipment:resolvedEquip(e.name, e.equipment),
+    targetReps:e.targetReps||'', repRange:e.repRange||'', details:e.details||'',
     collapsed:true,
     sets:Array.from({length:Math.max(1,e.sets||1)},(_,k)=>({setNumber:k+1,weight:'',reps:'',unit:state.unit,completed:false}))
   }));
@@ -1711,6 +1713,7 @@ function viewLogger(){
 
   <div class="px-3 pt-3">
     <div class="rounded-2xl border border-line bg-panel px-3 py-2.5 text-[12px] text-mute leading-snug"><b class="text-white">Train to a clean miss.</b> Heaviest weight you can control. Reps until the next one would break form. Two sets instead of three is a full session.</div>
+    ${ dayDetailsBlock(w) }
   </div>
   <div id="exList" class="px-3 pt-3 space-y-2.5">
     ${ w.exercises.map((e,i)=>exerciseCard(e,i)).join('') }
@@ -1765,6 +1768,46 @@ function dayCmpHtml(w){
     </div>
     <div class="h-1 rounded-full bg-line overflow-hidden mt-1"><div class="h-full ${beat?'bg-white':'bg-white/45'} transition-all duration-300" style="width:${beat?100:pct}%"></div></div>`;
 }
+function lookupDayExercise(w, e){
+  const d=state.days && state.days[w && w.name];
+  if(!d) return null;
+  const want=equipKey(resolvedEquip(e.name, e.equipment));
+  return (d.exercises||[]).find(x=>{
+    if((x.name||'').toLowerCase()!==(e.name||'').toLowerCase()) return false;
+    if(!x.equipment) return true;
+    return equipKey(resolvedEquip(x.name, x.equipment))===want;
+  }) || null;
+}
+function targetLabel(e){
+  const w=state.active;
+  const hit=w ? lookupDayExercise(w, e) : null;
+  const range=(e.repRange|| (hit&&hit.repRange) || '').trim();
+  if(range) return range;
+  const reps=e.targetReps || (hit&&hit.targetReps) || '';
+  return reps ? String(reps) : '';
+}
+function exDetails(e){
+  if(e.details && String(e.details).trim()) return String(e.details);
+  const w=state.active;
+  const hit=w ? lookupDayExercise(w, e) : null;
+  return hit && hit.details ? String(hit.details) : '';
+}
+function detailsBlock(text, id){
+  if(!text || !String(text).trim()) return '';
+  return `<details class="mt-2 rounded-xl border border-line bg-panel2 px-3 py-2">
+    <summary class="text-[11px] font-bold tracking-widest text-mute cursor-pointer">DETAILS</summary>
+    <p class="text-sm text-white mt-2 whitespace-pre-wrap leading-snug">${esc(text)}</p>
+  </details>`;
+}
+function dayDetailsBlock(w){
+  const d=state.days && state.days[w.name];
+  const text=(d && d.details) || w.dayDetails || '';
+  if(!String(text).trim()) return '';
+  return `<details class="mt-2 rounded-2xl border border-line bg-panel px-3 py-2.5">
+    <summary class="text-[11px] font-bold tracking-widest text-mute cursor-pointer">DETAILS</summary>
+    <p class="text-sm text-white mt-2 whitespace-pre-wrap leading-snug">${esc(text)}</p>
+  </details>`;
+}
 function exerciseCard(e,i){
   const type=effectiveType(e);
   const done=e.sets.filter(s=>s.completed).length, tot=e.sets.length;
@@ -1776,13 +1819,14 @@ function exerciseCard(e,i){
       <button onclick="toggleCollapse(${i})" class="w-full flex items-center justify-between gap-2 text-left">
         <div class="min-w-0">
           <div class="font-display font-700 text-base truncate">${esc(e.name)}</div>
-          <div class="text-[11px] text-mute mt-0.5">${done}/${tot} sets${hint?' · '+esc(hint):''}</div>
+          <div class="text-[11px] text-mute mt-0.5">${done}/${tot} sets${targetLabel(e)?' · '+esc(targetLabel(e)):''}${hint?' · '+esc(hint):''}</div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
           ${allDone?`<span class="w-5 h-5 rounded-full bg-white flex items-center justify-center"><svg class="w-3.5 h-3.5 text-ink" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" d="m5 13 4 4L19 7"/></svg></span>`:''}
           <svg class="w-5 h-5 text-mute" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
         </div>
       </button>
+      ${ detailsBlock(exDetails(e), 'exdetc-'+i) }
     </div>`;
   }
 
@@ -1802,6 +1846,8 @@ function exerciseCard(e,i){
         <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
       </button>
     </div>
+    ${ targetLabel(e) ? `<div class="text-[11px] text-mute mt-1">Target <b class="text-white font-display">${esc(targetLabel(e))}</b> · ${tot} sets</div>` : '' }
+    ${ detailsBlock(exDetails(e), 'exdet-'+i) }
     <div id="exBest-${i}">${ exBestBar(e,i,type) }</div>
     <div class="grid ${cols} gap-2 mt-2 px-1 text-[9px] font-bold tracking-widest text-mute">${head}</div>
     <div class="space-y-1.5 mt-1" data-sets="${i}">
@@ -2248,6 +2294,8 @@ function renderDayEditor(){
   modal(`<div class="flex flex-col flex-1 min-h-0">
     <div class="p-5 pb-3 border-b border-line shrink-0">
       <input id="dayName" value="${esc(d.name)}" placeholder="Day name (e.g. Leg Day)" class="bg-transparent font-display font-700 text-2xl w-full outline-none placeholder:text-mute"/>
+      <label class="block text-[11px] font-bold tracking-widest text-mute mt-3">DAY DETAILS</label>
+      <textarea id="dayDetails" rows="2" placeholder="Optional guidance for the whole day" class="field w-full p-3 text-sm mt-1" oninput="setDayDetails(this.value)">${esc(d.details||'')}</textarea>
     </div>
     <div id="dayExList" class="p-4 space-y-2 overflow-y-auto flex-1 min-h-0">
       ${ exs.length ? exs.map((e,i)=>dayExRow(e,i)).join('') : `<p class="text-mute text-sm text-center py-6">Add exercises below.</p>` }
@@ -2267,22 +2315,30 @@ function renderDayEditor(){
   </div>`,'sheet-full');
 }
 function dayExRow(e,i){
-  return `<div class="flex items-center gap-2 card p-3" data-dayex="${i}">
-    <div class="flex flex-col gap-0.5 text-mute">
-      <button onclick="moveDayEx(${i},-1)" class="btn-press"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 15l6-6 6 6"/></svg></button>
-      <button onclick="moveDayEx(${i},1)" class="btn-press"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 9l6 6 6-6"/></svg></button>
+  return `<div class="card p-3 space-y-2" data-dayex="${i}">
+    <div class="flex items-center gap-2">
+      <div class="flex flex-col gap-0.5 text-mute">
+        <button onclick="moveDayEx(${i},-1)" class="btn-press"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 15l6-6 6 6"/></svg></button>
+        <button onclick="moveDayEx(${i},1)" class="btn-press"><svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 9l6 6 6-6"/></svg></button>
+      </div>
+      <span class="flex-1 min-w-0"><span class="font-display font-600 truncate block">${esc(e.name)}</span><span class="text-[10px] text-mute">${esc(e.equipment||'')}</span></span>
+      <div class="flex items-center gap-1 chip rounded-lg px-1">
+        <button onclick="dayExSets(${i},-1)" class="w-7 h-7 btn-press text-mute font-bold">−</button>
+        <span class="w-6 text-center font-display font-700">${e.sets}</span>
+        <button onclick="dayExSets(${i},1)" class="w-7 h-7 btn-press text-mute font-bold">+</button>
+      </div>
+      <button onclick="delDayEx(${i})" class="w-8 h-8 btn-press text-red-400/70 flex items-center justify-center">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 7h12M9 7V5h6v2M7 7l1 13h8l1-13"/></svg>
+      </button>
     </div>
-    <span class="flex-1 min-w-0"><span class="font-display font-600 truncate block">${esc(e.name)}</span><span class="text-[10px] text-mute">${esc(e.equipment||'')} ${e.targetReps? '· target '+e.targetReps+' reps':''}</span></span>
-    <div class="flex items-center gap-1 chip rounded-lg px-1">
-      <button onclick="dayExSets(${i},-1)" class="w-7 h-7 btn-press text-mute font-bold">−</button>
-      <span class="w-6 text-center font-display font-700">${e.sets}</span>
-      <button onclick="dayExSets(${i},1)" class="w-7 h-7 btn-press text-mute font-bold">+</button>
-    </div>
-    <button onclick="delDayEx(${i})" class="w-8 h-8 btn-press text-red-400/70 flex items-center justify-center">
-      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M6 7h12M9 7V5h6v2M7 7l1 13h8l1-13"/></svg>
-    </button>
+    <input value="${esc(e.repRange||'')}" placeholder="Target reps, e.g. 5-10" class="field w-full p-2 text-sm" oninput="setDayRepRange(${i}, this.value)"/>
+    <textarea rows="2" placeholder="How to do this (optional)" class="field w-full p-2 text-sm" oninput="setDayExDetails(${i}, this.value)">${esc(e.details||'')}</textarea>
   </div>`;
 }
+function dayExAt(i){ return _dayDraft.exercises.slice().sort((a,b)=>a.order-b.order)[i]; }
+function setDayDetails(v){ if(_dayDraft) _dayDraft.details=v; }
+function setDayRepRange(i,v){ const e=dayExAt(i); if(e) e.repRange=v; }
+function setDayExDetails(i,v){ const e=dayExAt(i); if(e) e.details=v; }
 function syncDayName(){ const el=$('#dayName'); if(el) _dayDraft.name=el.value; }
 function refreshDayExList(){
   const exs=_dayDraft.exercises.slice().sort((a,b)=>a.order-b.order);
@@ -2291,7 +2347,7 @@ function refreshDayExList(){
 function addDayEx(){ syncDayName(); const n=$('#dayNewEx').value.trim(); if(!n) return;
   const s=Math.max(1,parseInt($('#dayNewSets').value)||1);
   const opts=equipmentOptions(n); const guess=inferEquipment(n);
-  _dayDraft.exercises.push({name:n,sets:s,order:_dayDraft.exercises.length,equipment:opts.includes(guess)?guess:opts[0],targetReps:''});
+  _dayDraft.exercises.push({name:n,sets:s,order:_dayDraft.exercises.length,equipment:opts.includes(guess)?guess:opts[0],targetReps:'',repRange:'',details:''});
   $('#dayNewEx').value=''; $('#dayNewEx').focus(); refreshDayExList();
 }
 function delDayEx(i){ syncDayName(); _dayDraft.exercises.splice(i,1); _dayDraft.exercises.forEach((e,k)=>e.order=k); refreshDayExList(); }
@@ -2303,7 +2359,7 @@ async function saveDay(){
   syncDayName(); const d=_dayDraft;
   if(!d.name.trim()){ toast('Name your day','err'); return; }
   if(!d.exercises.length){ toast('Add an exercise','err'); return; }
-  const clean={ name:d.name.trim(), exercises:d.exercises.map((e,i)=>({name:e.name,sets:e.sets,order:i,equipment:e.equipment||'',targetReps:e.targetReps||''})) };
+  const clean={ name:d.name.trim(), details:(d.details||'').trim(), exercises:d.exercises.map((e,i)=>({name:e.name,sets:e.sets,order:i,equipment:e.equipment||'',targetReps:e.targetReps||'',repRange:(e.repRange||'').trim(),details:(e.details||'').trim()})) };
   // if renamed, drop old key
   if(d._origName && d._origName!==clean.name) delete state.days[d._origName];
   state.days[clean.name]=clean; cacheSave();
