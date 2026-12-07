@@ -108,7 +108,8 @@
   @keyframes toastIn{ from{opacity:0; transform:translateY(12px);} to{opacity:1; transform:none;} }
 
   .modal-back{ animation:fade .2s ease both; }
-  .sheet{ animation:sheetUp .3s cubic-bezier(.22,1,.36,1) both; }
+  .sheet{ animation:sheetUp .28s cubic-bezier(.22,1,.36,1) both; }
+  .dialog-in{ animation:fade .18s ease both; }
   @keyframes sheetUp{ from{transform:translateY(100%);} to{transform:none;} }
 
   .hidden-imp{ display:none!important; }
@@ -144,7 +145,7 @@
 </nav>
 
 <!-- Toast + modal containers -->
-<div id="toast" class="fixed left-1/2 -translate-x-1/2 bottom-24 z-[60] pointer-events-none"></div>
+<div id="toast" class="fixed left-1/2 -translate-x-1/2 top-4 z-[70] w-[min(92vw,24rem)] flex flex-col items-center pointer-events-none"></div>
 <div id="modalRoot" class="fixed inset-0 z-50 hidden-imp"></div>
 
 <script>
@@ -828,32 +829,58 @@ async function apiGet(){
   if(state.legacy || !state.user) return apiGetAction('getData');
   return apiPost('getData', { today: todayISO() });
 }
+function friendlyError(res){
+  const raw = (res && (res.error || res.message)) || '';
+  const e = String(raw);
+  if(e==='busy' || /lock/i.test(e)) return 'The Sheet is busy. Nothing was lost. Try again.';
+  if(e==='Day not found') return 'That day is not on the Sheet yet. It is still on this phone.';
+  if(res && res.offline) return e || 'Could not reach the Sheet. Nothing was lost.';
+  return e || 'Something went wrong. Nothing was lost.';
+}
+/* A wrong PIN on the sign-in screen is the only time we clear the session.
+   A busy Sheet, a timeout, or any other server error must not. */
+function authFailureSignsOut(res){
+  if(!res || res.offline) return false;
+  return res.error==='Wrong PIN' || res.error==='Unknown person' || res.error==='Choose a PIN first';
+}
 async function apiPost(action, payload){
   payload = authFields(payload || {});
-  if(state.gas){
-    const uid=payload.userId, pin=payload.pin;
-    switch(action){
-      case 'saveWorkout':   return await gasRun('saveWorkout', payload.workout, uid, pin);
-      case 'deleteWorkout': return await gasRun('deleteWorkout', payload.workoutId, uid, pin);
-      case 'saveDay':       return await gasRun('saveDay', payload.day, payload.oldName||'', uid, pin);
-      case 'deleteDay':     return await gasRun('deleteDay', payload.name, uid, pin);
-      case 'saveSettings':  return await gasRun('saveSettings', payload.settings, uid, pin);
-      case 'getData':       return await gasRun('getData', uid, pin, payload.today||'');
-      case 'listUsers':     return await gasRun('listUsers');
-      case 'setInitialPin': return await gasRun('setInitialPin', payload.userId, payload.newPin);
-      default:              return await gasRun('getData', uid, pin, payload.today||'');
+  try{
+    if(state.gas){
+      const uid=payload.userId, pin=payload.pin;
+      switch(action){
+        case 'saveWorkout':   return await gasRun('saveWorkout', payload.workout, uid, pin);
+        case 'deleteWorkout': return await gasRun('deleteWorkout', payload.workoutId, uid, pin);
+        case 'saveDay':       return await gasRun('saveDay', payload.day, payload.oldName||'', uid, pin);
+        case 'deleteDay':     return await gasRun('deleteDay', payload.name, uid, pin);
+        case 'saveSettings':  return await gasRun('saveSettings', payload.settings, uid, pin);
+        case 'getData':       return await gasRun('getData', uid, pin, payload.today||'');
+        case 'listUsers':     return await gasRun('listUsers');
+        case 'setInitialPin': return await gasRun('setInitialPin', payload.userId, payload.newPin);
+        case 'shareDay':      return await gasRun('shareDay', payload.name, payload.with, uid, pin);
+        case 'unshareDay':    return await gasRun('unshareDay', payload.shareId, uid, pin);
+        case 'copySharedDay': return await gasRun('copySharedDay', payload.shareId, uid, pin);
+        case 'addUser':       return await gasRun('addUser', payload.name, payload.newPin, uid, pin);
+        case 'resetPin':      return await gasRun('resetPin', payload.targetUserId, payload.newPin, uid, pin);
+        case 'resetMaxes':    return await gasRun('resetMaxes', payload.date, uid, pin);
+        case 'getHouse':      return await gasRun('getHouse', payload.today||'', uid, pin);
+        default:              return { ok:false, error:'Unknown action: '+action };
+      }
     }
+    if(!state.apiUrl) return { ok:false, offline:true, error:'Could not reach the Sheet. Nothing was lost.' };
+    // text/plain avoids a CORS preflight that Apps Script can't answer
+    const r = await fetch(state.apiUrl, {
+      method:'POST',
+      headers:{ 'Content-Type':'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, ...payload }),
+      signal: abortAfter(20000)
+    });
+    if(!r.ok) return { ok:false, offline:true, error:'The Sheet did not answer. Nothing was lost.' };
+    return await r.json();
+  }catch(e){
+    const slow = e && (e.name==='AbortError' || e.name==='TimeoutError');
+    return { ok:false, offline:true, error: slow ? 'That took too long. Nothing was lost.' : 'Could not reach the Sheet. Nothing was lost.' };
   }
-  if(!state.apiUrl) return { ok:false, offline:true };
-  // text/plain avoids a CORS preflight that Apps Script can't answer
-  const r = await fetch(state.apiUrl, {
-    method:'POST',
-    headers:{ 'Content-Type':'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action, ...payload }),
-    signal: abortAfter(20000)
-  });
-  if(!r.ok) throw new Error('POST '+r.status);
-  return await r.json();
 }
 
 /* ---------- persistence helpers ---------- */
@@ -979,13 +1006,15 @@ function setSaveFlag(s){
   const el=$('#saveFlag'); if(!el) return;
   const map={ saving:['Saving…','text-mute'], saved:['Saved','accent-text'], local:['Not on the Sheet yet','text-mute'] };
   const [t,c]=map[s]||['',''];
-  el.className='text-[11px] font-semibold '+c;
+  el.className='text-center text-[11px] font-semibold h-4 leading-4 '+c;
   el.textContent=t;
 }
 
 /* ---------- toast ---------- */
 function toast(msg, kind='ok', ms=1900){
   const root=$('#toast');
+  if(!root) return;
+  root.innerHTML='';
   const color = kind==='err' ? 'border-red-500/50 text-red-300' : 'border-volt/40 accent-text';
   const el=document.createElement('div');
   el.className=`toast-in glass ${color} border px-4 py-2.5 rounded-full text-sm font-semibold mb-2 shadow-xl`;
@@ -1002,6 +1031,59 @@ function askToKeepData(){
   // It can still say no; the baked-in Sheet URL is the real safety net.
   try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{}); }catch(e){}
 }
+function saveSession(){
+  try{
+    if(typeof sessionStorage==='undefined') return;
+    if(state.legacy || !state.user || !state.pin){ sessionStorage.removeItem('kh_session'); return; }
+    sessionStorage.setItem('kh_session', JSON.stringify({
+      userId:state.user.userId, name:state.user.name||'', pin:state.pin, isOwner:!!state.user.isOwner
+    }));
+  }catch(e){}
+}
+function clearSession(){
+  try{ if(typeof sessionStorage!=='undefined') sessionStorage.removeItem('kh_session'); }catch(e){}
+}
+function readSession(){
+  try{
+    if(typeof sessionStorage==='undefined') return null;
+    const raw=sessionStorage.getItem('kh_session');
+    return raw ? JSON.parse(raw) : null;
+  }catch(e){ return null; }
+}
+function savePeopleCache(){
+  try{ Store.set('kh_people', JSON.stringify(state.people||[])); }catch(e){}
+}
+function loadPeopleCache(){
+  try{
+    const p=JSON.parse(Store.get('kh_people')||'[]');
+    if(Array.isArray(p) && p.length) state.people=p;
+  }catch(e){}
+}
+function signOutToLogin(msg){
+  clearSession();
+  state.user=null; state.pin=''; state.active=null; state.view='login';
+  _loginErr = msg || '';
+  state.loading=false;
+  render();
+}
+async function refreshSession(){
+  try{
+    const listed = await apiGetAction('listUsers');
+    if(listed && listed.ok && listed.users){ state.people=listed.users; savePeopleCache(); }
+    const data = await apiPost('getData', { today:todayISO() });
+    state.loading=false;
+    if(data && data.ok){ enterSession(data); return; }
+    if(authFailureSignsOut(data)){ signOutToLogin(data.error==='Wrong PIN'?'Wrong PIN':'Sign in again.'); return; }
+    state.online=false;
+    state.syncNote=friendlyError(data);
+    render();
+  }catch(e){
+    state.loading=false;
+    state.online=false;
+    state.syncNote='Could not reach the Sheet. Nothing was lost.';
+    render();
+  }
+}
 async function boot(){
   if(typeof location!=='undefined' && location.hash && location.hash.indexOf('#preview')===0){
     bindNav(); bindDelegation(); previewBoot(location.hash.slice('#preview'.length)); return;
@@ -1011,6 +1093,23 @@ async function boot(){
   askToKeepData();
   document.addEventListener('visibilitychange',()=>{ if(document.hidden) flushSaves(); });
   window.addEventListener('pagehide',()=>{ flushSaves(); });
+  window.addEventListener('unhandledrejection', ev=>{ if(ev && ev.preventDefault) ev.preventDefault(); });
+  const saved=readSession();
+  if(saved && saved.userId && saved.pin){
+    state.user={ userId:saved.userId, name:saved.name||'', isOwner:!!saved.isOwner };
+    state.pin=saved.pin;
+    state.legacy=false;
+    loadPeopleCache();
+    cacheLoad();
+    loadUnsynced();
+    state.view='home';
+    state.loading=!(Object.keys(state.days).length || state.workouts.length);
+    render();
+    state.gas = await waitForGAS();
+    if(!state.apiUrl && !state.gas) state.apiUrl=loadApiUrl();
+    await refreshSession();
+    return;
+  }
   state.loading=true;
   state.view='login';
   render();
@@ -1022,6 +1121,7 @@ async function boot(){
   state.loading=false;
   if(listed && listed.ok && listed.users){
     state.people=listed.users;
+    savePeopleCache();
     state.legacy=false;
     state.view='login';
     render();
@@ -1073,6 +1173,8 @@ function enterSession(data){
   if(saveQueue.size) flushSaves();
   state.view='home';
   state.loading=false;
+  state.syncNote='';
+  saveSession();
   render();
 }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
@@ -1221,7 +1323,11 @@ function bindDelegation(){
     else if(act==='pickEquip'){ if(_pendingEx){ _pendingEx.equip=val; addExerciseByName(_pendingEx.name); } }
     else if(act==='loginPick') pickLogin(val);
     else if(act==='editDay')  openDayEditor(val);
-    else if(act==='shareDay') shareDay(val);
+    else if(act==='openShare') openShareSheet(val);
+    else if(act==='sharePerson') toggleSharePerson(val);
+    else if(act==='shareEveryone') toggleShareEveryone();
+    else if(act==='confirmShare') confirmShare();
+    else if(act==='shareSettings'){ closeModal(); openSettings(); }
     else if(act==='copyShare') copyShare(val);
     else if(act==='unshare')  unshareDay(val);
     else if(act==='openEx')   openExercise(val);
@@ -1459,7 +1565,11 @@ async function submitLogin(){
     state.pin=_loginPin;
     const data=await apiPost('getData', { today:todayISO(), userId:person.userId, pin:_loginPin });
     state.loading=false;
-    if(!data || data.ok===false){ state.user=null; state.pin=''; _loginErr=(data&&data.error)||'Wrong PIN'; _loginPin=''; render(); return; }
+    if(!data || data.ok===false){
+      state.loading=false; state.user=null; state.pin='';
+      _loginErr = authFailureSignsOut(data) ? ((data&&data.error)||'Wrong PIN') : friendlyError(data);
+      _loginPin=''; render(); return;
+    }
     _loginErr=''; _loginPin='';
     enterSession(data);
   }catch(e){
@@ -1477,7 +1587,7 @@ function viewShared(){
   </div>
   <div class="px-5 pt-4 space-y-3">${list.length? list.map(s=>`<div class="card p-4">
       <div class="flex items-start justify-between gap-2"><div><h3 class="font-display font-700 text-lg">${esc(s.title)}</h3><p class="text-xs text-mute mt-0.5">Shared by ${esc(s.ownerName)}</p></div>
-        ${s.ownerUserId===(state.user&&state.user.userId)?`<button data-act="unshare" data-val="${esc(s.shareId)}" class="chip text-xs font-bold px-3 py-2 rounded-lg btn-press">UNSHARE</button>`:''}
+        ${canonUserId(s.ownerUserId)===canonUserId(state.user&&state.user.userId)?`<button type="button" data-act="unshare" data-val="${esc(s.shareId)}" class="chip text-xs font-bold px-3 py-2 rounded-lg btn-press">UNSHARE</button>`:''}
       </div>
       ${ s.details ? `<p class="text-sm text-mute mt-2 whitespace-pre-wrap">${esc(s.details)}</p>` : '' }
       <div class="mt-2 space-y-1">${(s.exercises||[]).map(e=>`<div class="text-sm text-mute">${esc(e.name)} · ${esc(e.equipment||'no tool')} · ${e.sets} sets${(e.repRange||e.targetReps)?' · '+(e.repRange||e.targetReps):''}${e.details?' · has details':''}</div>`).join('')}</div>
@@ -1485,35 +1595,117 @@ function viewShared(){
     </div>`).join('') : `<div class="card p-6 text-center text-mute text-sm">Nothing shared yet. Open one of your days and tap Share.</div>`}
   </div>`;
 }
-async function shareDay(name){
-  const res=await apiPost('shareDay', { name });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not share','err'); return; }
-  const data=await apiPost('getData', { today:todayISO() });
-  if(data && data.ok) state.shared=data.shared||[];
-  toast('Shared with the house'); render();
+function otherPeople(){
+  const meId=canonUserId(state.user&&state.user.userId);
+  const meName=String(state.user&&state.user.name||'').trim().toLowerCase();
+  return (state.people||[]).filter(p=>{
+    if(canonUserId(p.userId)===meId) return false;
+    if(meName && String(p.name||'').trim().toLowerCase()===meName) return false;
+    return true;
+  });
+}
+let _shareDayName='', _shareWith={}, _shareEveryone=false, _shareErr='', _shareBusy=false, _shareOpen=false;
+function shareSheetHtml(name){
+  const others=otherPeople();
+  const box=(on)=>`<span class="w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${on?'bg-white border-white':'border-line'}">${on?'<svg class="w-4 h-4 text-ink" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m5 13 4 4L19 7"/></svg>':''}</span>`;
+  const people=others.length ? others.map(p=>{
+    const on=_shareEveryone || !!_shareWith[p.userId];
+    return `<button type="button" data-act="sharePerson" data-val="${esc(p.userId)}" class="w-full flex items-center gap-3 py-3 text-left btn-press border-b border-line">${box(on)}<span class="font-display font-600">${esc(p.name)}</span></button>`;
+  }).join('') : `<p class="text-sm text-mute py-4">No one else is on Kinetic Haus yet; add people in Settings.</p>${state.user&&state.user.isOwner?'<button type="button" data-act="shareSettings" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Open Settings</button>':''}`;
+  const everyone=others.length?`<button type="button" data-act="shareEveryone" class="w-full flex items-center gap-3 py-3 text-left btn-press border-b border-line">${box(_shareEveryone)}<span class="font-display font-600">Everyone</span></button>`:'';
+  const canSend=others.length>0;
+  return `<h3 class="font-display font-700 text-xl">Share ${esc(name||'')}</h3>
+    <p class="text-sm text-mute mt-1">They get a copy of this day. Not your logs or maxes.</p>
+    <div class="mt-2">${everyone}${people}</div>
+    ${_shareErr?`<p class="text-sm text-red-300 mt-3">${esc(_shareErr)}</p>`:''}
+    ${canSend?`<button type="button" data-act="confirmShare" ${_shareBusy?'disabled':''} class="mt-4 w-full rounded-2xl py-4 font-display font-700 text-ink btn-press" style="background:#fff;${_shareBusy?'opacity:.6':''}">${_shareBusy?'Sharing…':'Share'}</button>`:''}`;
+}
+function renderShareSheet(){
+  const toastRoot=document.getElementById('toast');
+  if(toastRoot) toastRoot.innerHTML='';
+  const html=shareSheetHtml(_shareDayName);
+  const box=document.getElementById('shareBody');
+  if(box){ box.innerHTML=html; return; }
+  modal(`<div id="shareBody" class="p-5">${html}</div>`,'sheet');
+}
+function openShareSheet(name){
+  _shareOpen=true; _shareDayName=name; _shareWith={}; _shareEveryone=false; _shareErr=''; _shareBusy=false;
+  renderShareSheet();
+  refreshPeopleList();
+}
+async function refreshPeopleList(){
+  try{
+    const res=await apiGetAction('listUsers');
+    if(!_shareOpen) return;
+    if(res && res.ok && res.users){ state.people=res.users; savePeopleCache(); renderShareSheet(); }
+  }catch(e){}
+}
+function toggleShareEveryone(){
+  _shareEveryone=!_shareEveryone;
+  if(_shareEveryone) _shareWith={};
+  _shareErr='';
+  renderShareSheet();
+}
+function toggleSharePerson(id){
+  if(_shareEveryone){ _shareEveryone=false; _shareWith={}; _shareWith[id]=true; }
+  else _shareWith[id]=!_shareWith[id];
+  _shareErr='';
+  renderShareSheet();
+}
+async function confirmShare(){
+  if(_shareBusy) return;
+  const name=_shareDayName;
+  const others=otherPeople();
+  let withWhom;
+  if(_shareEveryone) withWhom='everyone';
+  else {
+    const ids=others.filter(p=>_shareWith[p.userId]).map(p=>p.userId);
+    if(!ids.length){ _shareErr='Choose who can have this day.'; renderShareSheet(); return; }
+    withWhom=ids;
+  }
+  _shareBusy=true; _shareErr=''; renderShareSheet();
+  try{
+    const day=state.days[name];
+    if(day){
+      const saved=await apiPost('saveDay', { day, oldName:name });
+      if(!saved || saved.ok===false){ _shareBusy=false; _shareErr=friendlyError(saved); renderShareSheet(); return; }
+    }
+    const res=await apiPost('shareDay', { name, with:withWhom });
+    _shareBusy=false;
+    if(!res || res.ok===false){ _shareErr=friendlyError(res); renderShareSheet(); return; }
+    if(res.shared) state.shared=res.shared;
+    const who=_shareEveryone?'everyone':others.filter(p=>_shareWith[p.userId]).map(p=>p.name).join(' and ');
+    closeModal();
+    toast('Shared with '+who);
+  }catch(e){
+    _shareBusy=false;
+    _shareErr='Could not reach the Sheet. Nothing was lost.';
+    renderShareSheet();
+  }
 }
 async function unshareDay(shareId){
   const res=await apiPost('unshareDay', { shareId });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not unshare','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   state.shared=(state.shared||[]).filter(s=>s.shareId!==shareId);
   toast('Removed from the pool'); render();
 }
 async function copyShare(shareId){
   const res=await apiPost('copySharedDay', { shareId });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not add it','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   const data=await apiPost('getData', { today:todayISO() });
   if(data && data.ok){ state.days=data.days||state.days; state.shared=data.shared||state.shared; cacheSave(); }
   toast('Added '+((res&&res.name)||'that day')+' to your days');
   go('days');
 }
 function switchPerson(){
+  clearSession();
   state.user=null; state.pin=''; state.active=null; state.house=[]; state.workouts=[]; state.days={};
   closeModal(); state.view='login'; render();
 }
 async function resetMyMaxes(){
   const clearing=!!state.maxesFrom;
   const res=await apiPost('resetMaxes', { date: clearing ? 'clear' : todayISO() });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not reset','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   state.maxesFrom=res.maxesFrom||'';
   clearBestCache(); cacheSave();
   closeModal(); render();
@@ -1523,9 +1715,20 @@ async function addPerson(){
   const name=($('#newPersonName')&&$('#newPersonName').value||'').trim();
   const pin=($('#newPersonPin')&&$('#newPersonPin').value||'').trim();
   const res=await apiPost('addUser', { name, newPin: pin });
-  if(!res || res.ok===false){ toast((res&&res.error)||'Could not add them','err'); return; }
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
   state.people.push({ userId:res.user.userId, name:res.user.name, needsPin:false });
+  savePeopleCache();
   closeModal(); toast(res.user.name+' can sign in');
+}
+async function resetSomeonePin(){
+  const who=($('#resetPinWho')&&$('#resetPinWho').value)||'';
+  const pin=($('#resetPinNew')&&$('#resetPinNew').value||'').trim();
+  if(!/^\d{3}$/.test(pin)){ toast('PIN must be 3 digits','err'); return; }
+  const res=await apiPost('resetPin', { targetUserId:who, newPin:pin });
+  if(!res || res.ok===false){ toast(friendlyError(res),'err'); return; }
+  const person=(state.people||[]).find(p=>p.userId===who);
+  toast((person?person.name:'Their')+' PIN was reset');
+  const box=$('#resetPinNew'); if(box) box.value='';
 }
 async function refreshHouse(){
   if(state.legacy || !state.user) return;
@@ -1760,8 +1963,9 @@ function viewLogger(){
         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m15 6-6 6 6 6"/></svg>
       </button>
       <input id="woName" value="${esc(w.name)}" class="bg-transparent text-center font-display font-700 text-xl flex-1 min-w-0 outline-none" />
-      <div class="w-10 text-right"><span id="saveFlag" class="text-[11px] font-semibold text-mute"></span></div>
+      <div class="w-10 shrink-0"></div>
     </div>
+    <div id="saveFlag" class="text-center text-[11px] font-semibold text-mute h-4 leading-4"></div>
     <div class="flex items-center justify-center gap-4 mt-2 text-xs">
       <button onclick="pickDate()" class="text-mute btn-press flex items-center gap-1">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M7 3v3M17 3v3M4 8h16M5 5h14v15H5z"/></svg>
@@ -2637,8 +2841,8 @@ function viewDays(){
             <p class="text-mute text-xs mt-0.5">${d.exercises.length} exercises · ${d.exercises.reduce((a,e)=>a+(e.sets||0),0)} sets</p>
           </div>
           <div class="flex gap-2 shrink-0">
-            ${ state.legacy ? '' : `<button data-act="shareDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">SHARE</button>` }
-            <button data-act="editDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">EDIT</button>
+            ${ state.legacy ? '' : `<button type="button" data-act="openShare" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">SHARE</button>` }
+            <button type="button" data-act="editDay" data-val="${esc(n)}" class="chip btn-press text-xs font-bold px-3 py-2 rounded-lg">EDIT</button>
           </div>
         </div>
         <div class="flex flex-wrap gap-1.5 mt-3">
@@ -3522,12 +3726,12 @@ function modal(inner, kind='center'){
       </div>`;
   } else {
     wrap=`<div class="modal-back fixed inset-0 bg-black/70 flex items-center justify-center p-4" onclick="if(event.target===this)closeModal()">
-        <div class="sheet w-full max-w-sm bg-panel border border-line rounded-3xl overflow-y-auto"
+        <div class="dialog-in w-full max-w-sm bg-panel border border-line rounded-3xl overflow-y-auto"
              style="max-height:88vh;max-height:88dvh;animation:fade .2s ease both">${inner}</div></div>`;
   }
   root.innerHTML=wrap;
 }
-function closeModal(){ const root=$('#modalRoot'); root.classList.add('hidden-imp'); root.innerHTML=''; }
+function closeModal(){ _shareOpen=false; const root=$('#modalRoot'); root.classList.add('hidden-imp'); root.innerHTML=''; }
 function confirm2(title,msg,confirmLabel,onYes){
   modal(`<div class="p-6">
     <h3 class="font-display font-700 text-xl">${esc(title)}</h3>
@@ -3720,7 +3924,14 @@ function openSettings(){
       <div class="text-[11px] font-bold tracking-widest text-mute mb-2">ADD SOMEONE</div>
       <input id="newPersonName" placeholder="Name" class="field w-full p-3 text-base mb-2"/>
       <input id="newPersonPin" inputmode="numeric" maxlength="3" placeholder="3-digit PIN" class="field w-full p-3 text-base mb-2"/>
-      <button onclick="addPerson()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Add them</button>
+      <button type="button" onclick="addPerson()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Add them</button>
+    </div>
+    <div class="chip rounded-xl p-3 mb-3">
+      <div class="text-[11px] font-bold tracking-widest text-mute mb-2">RESET A PIN</div>
+      ${ otherPeople().length ? `<select id="resetPinWho" class="field w-full p-3 text-base mb-2">${otherPeople().map(p=>`<option value="${esc(p.userId)}">${esc(p.name)}</option>`).join('')}</select>
+      <input id="resetPinNew" inputmode="numeric" maxlength="3" placeholder="New 3-digit PIN" class="field w-full p-3 text-base mb-2"/>
+      <button type="button" onclick="resetSomeonePin()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Reset PIN</button>`
+      : `<p class="text-sm text-mute">Add someone first, then you can set a new PIN for them.</p>` }
     </div>` : '' }
     ${ state.legacy ? '' : `<button onclick="switchPerson()" class="w-full chip rounded-xl py-3 mb-3 text-sm font-semibold btn-press">Switch person</button>` }
 

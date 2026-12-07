@@ -8,9 +8,17 @@ function loadApp(){
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(s => s[1]);
   const main = scripts.find(s => s.includes('function boot'));
-  const context = { console, setTimeout, clearTimeout, URL, URLSearchParams };
+  const bag = {};
+  const context = {
+    console, setTimeout, clearTimeout, URL, URLSearchParams,
+    sessionStorage: {
+      getItem(k){ return Object.prototype.hasOwnProperty.call(bag, k) ? bag[k] : null; },
+      setItem(k, v){ bag[k] = String(v); },
+      removeItem(k){ delete bag[k]; }
+    }
+  };
   vm.createContext(context);
-  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger };', context);
+  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession };', context);
   const g = context.__kh;
   g.state.workouts = [];
   g.state.maxesFrom = '';
@@ -138,6 +146,35 @@ test('every live exercise gets a specific icon, and unknowns fall back', () => {
   assert.equal(g.exerciseIconKey('Mystery Movement', ''), 'generic');
   assert.equal(g.exerciseIconKey('Incline Dumbbell Press', 'Dumbbells'), 'incline-db');
   assert.equal(g.EX_ICON.generic.includes('<path'), true);
+});
+
+test('the share sheet lists other people, and a failed call keeps you signed in', () => {
+  const g = loadApp();
+  g.state.user = { userId: 'Michael', name: 'Michael', isOwner: true };
+  g.state.pin = '111';
+  g.state.people = [
+    { userId: 'Michael', name: 'Michael' },
+    { userId: 'lorenzo', name: 'Lorenzo' }
+  ];
+  const html = g.shareSheetHtml('Lower Body A');
+  assert.match(html, /Everyone/);
+  assert.match(html, /Lorenzo/);
+  assert.equal(html.includes('>Michael<'), false);
+  g.state.people = [{ userId: 'Michael', name: 'Michael' }];
+  const empty = g.shareSheetHtml('Legs');
+  assert.match(empty, /No one else is on Kinetic Haus yet/);
+  assert.match(empty, /Open Settings/);
+  g.saveSession();
+  const back = g.readSession();
+  assert.equal(back.userId, 'Michael');
+  assert.equal(back.pin, '111');
+  assert.equal(g.authFailureSignsOut({ ok: false, error: 'busy', offline: true }), false);
+  assert.equal(g.authFailureSignsOut({ ok: false, error: 'Wrong PIN' }), true);
+  assert.equal(g.friendlyError({ ok: false, error: 'busy' }).includes('busy'), true);
+  assert.equal(g.state.user.userId, 'Michael');
+  assert.equal(g.state.pin, '111');
+  g.clearSession();
+  assert.equal(g.readSession(), null);
 });
 
 test('the same right-side chevron expands and collapses', () => {

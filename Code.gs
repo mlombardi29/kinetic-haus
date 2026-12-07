@@ -19,6 +19,9 @@
  * name and the text in details. It is not an exercise.
  * A blank userId is Michael. The phone app that is live today does not send
  * a userId; those calls keep reading and writing Michael's rows only.
+ * Shared column added at the END:
+ *   audience — blank or "everyone" means the whole house (older shares).
+ *   A list of user ids means only those people, plus whoever shared it.
  *
  * DEPLOY
  *   After this file is on main, GitHub Actions pushes it and updates the
@@ -38,7 +41,7 @@ const LOG_HEADERS = ['workoutId','date','workoutName','status','exercise','exerc
 const DAY_HEADERS = ['dayName','exercise','defaultSets','order','userId','equipment','targetReps','repRange','details'];
 const SET_HEADERS = ['key','value'];
 const PEOPLE_HEADERS = ['userId','name','pin','welcome','maxesFrom','isOwner','unit','bodyWeight','typePrefs'];
-const SHARED_HEADERS = ['shareId','ownerUserId','ownerName','title','exercise','equipment','defaultSets','targetReps','order','sharedAt','repRange','details'];
+const SHARED_HEADERS = ['shareId','ownerUserId','ownerName','title','exercise','equipment','defaultSets','targetReps','order','sharedAt','repRange','details','audience'];
 
 const STARTER_DAYS = [
   ['Legs & Functional Core', ['Squats:4','Romanian Deadlifts:3','Lunges:3','Leg Raises:3','Leg Presses:4','Mountain Climbers:3','Side Planks:3']],
@@ -125,6 +128,29 @@ function withUser_(userId, pin, fn){
     return fn(gate.user);
   });
 }
+function shareDay(name, withWhom, userId, pin){
+  return withUser_(userId, pin, function(actor){ return shareDay_L(actor, { name:name, with:withWhom }); });
+}
+function unshareDay(shareId, userId, pin){
+  return withUser_(userId, pin, function(actor){ return unshareDay_L(actor, { shareId:shareId }); });
+}
+function copySharedDay(shareId, userId, pin){
+  return withUser_(userId, pin, function(actor){ return copySharedDay_L(actor, { shareId:shareId }); });
+}
+function addUser(name, newPin, userId, pin){
+  return withUser_(userId, pin, function(actor){ return addUser_L(actor, { name:name, newPin:newPin }); });
+}
+function resetPin(targetUserId, newPin, userId, pin){
+  return withUser_(userId, pin, function(actor){ return resetPin_L(actor, { targetUserId:targetUserId, newPin:newPin }); });
+}
+function resetMaxes(date, userId, pin){
+  return withUser_(userId, pin, function(actor){ return resetMaxes_L(actor, { date:date }); });
+}
+function getHouse(today, userId, pin){
+  return withUser_(userId, pin, function(actor){
+    return actor ? getHouse_L(actor, today||'') : { ok:false, error:'Sign in required' };
+  });
+}
 
 /* ------------------------------ PEOPLE -------------------------------- */
 
@@ -179,8 +205,10 @@ function canonUser_(id){
   return s;
 }
 function sameOwner_(rowUser, actor){
-  if (!actor || actor.userId==='michael') return isMichaelId_(rowUser);
-  return String(rowUser||'') === String(actor.userId);
+  // "Michael" and a blank id are the same person. A capital M used to hide
+  // every one of his days from Share, because the check wanted lowercase.
+  if (!actor || isMichaelId_(actor.userId)) return isMichaelId_(rowUser);
+  return canonUser_(rowUser) === canonUser_(actor.userId);
 }
 function actorId_(actor){ return actor ? actor.userId : ''; }
 
@@ -282,7 +310,7 @@ function getData_L(actor, today){
   const out = { ok:true, workouts:workouts, days:days, settings:settings };
   if (actor) {
     out.user = publicUser_(actor.userId);
-    out.shared = readSharedList_();
+    out.shared = visibleShared_(actor);
     if (today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))) {
       const house = getHouse_L(actor, today);
       out.house = house.others || [];
@@ -561,6 +589,30 @@ function seedStarterDays_(userId){
 
 /* ------------------------------ SHARED -------------------------------- */
 
+function audienceValue_(body){
+  const w = body && body.with;
+  if (w == null || w === '' || w === 'everyone') return 'everyone';
+  const list = Array.isArray(w) ? w : String(w).split(',');
+  const ids = [];
+  list.forEach(function(x){
+    const id = canonUser_(x);
+    if (!id || id === 'everyone' || ids.indexOf(id) >= 0) return;
+    ids.push(id);
+  });
+  return ids.length ? ids.join(',') : 'everyone';
+}
+function canSeeShare_(share, actor){
+  if (!share) return false;
+  if (!actor) return true;
+  if (canonUser_(share.ownerUserId) === canonUser_(actor.userId)) return true;
+  const aud = String(share.audience||'').trim().toLowerCase();
+  if (!aud || aud === 'everyone') return true;
+  const me = canonUser_(actor.userId);
+  return aud.split(',').some(function(id){ return canonUser_(id) === me; });
+}
+function visibleShared_(actor){
+  return readSharedList_().filter(function(s){ return canSeeShare_(s, actor); });
+}
 function readSharedList_(){
   const rows = sheetRows(getSS(), SHEET_SHARED, SHARED_HEADERS);
   const map = {};
@@ -570,9 +622,12 @@ function readSharedList_(){
     if (!map[r.shareId]){
       map[r.shareId] = {
         shareId:String(r.shareId), ownerUserId:String(r.ownerUserId||''), ownerName:String(r.ownerName||''),
-        title:String(r.title||''), sharedAt:String(r.sharedAt||''), details:'', exercises:[]
+        title:String(r.title||''), sharedAt:String(r.sharedAt||''),
+        audience:String(r.audience||''), details:'', exercises:[]
       };
       order.push(r.shareId);
+    } else if (!map[r.shareId].audience && r.audience) {
+      map[r.shareId].audience = String(r.audience);
     }
     if (!String(r.exercise||'').trim()){
       if (String(r.details||'').trim()) map[r.shareId].details = String(r.details);
@@ -598,20 +653,24 @@ function shareDay_L(actor, body){
   const days = readDayMap_(sheetRows(getSS(), SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); }));
   const day = days[dayName];
   if (!day) return { ok:false, error:'Day not found' };
-  const shareId = 's_'+actor.userId+'_'+slug_(dayName);
+  const shareId = 's_'+canonUser_(actor.userId)+'_'+slug_(dayName);
+  const audience = audienceValue_(body);
   const sh = getSheet(getSS(), SHEET_SHARED, SHARED_HEADERS);
   const kept = readBody_(sh, SHARED_HEADERS).filter(function(r){ return String(r[0]) !== shareId; });
   const now = Date.now();
   const added = day.exercises.map(function(e,i){
     return [shareId, actor.userId, actor.name||'', dayName, e.name||'', e.equipment||'', Number(e.sets)||1,
       e.targetReps===''||e.targetReps==null?'':Number(e.targetReps), (e.order!=null?e.order:i), now,
-      String(e.repRange||''), String(e.details||'')];
+      String(e.repRange||''), String(e.details||''), audience];
   });
   if (String(day.details||'').trim()){
-    added.push([shareId, actor.userId, actor.name||'', dayName, '', '', '', '', '', now, '', String(day.details)]);
+    added.push([shareId, actor.userId, actor.name||'', dayName, '', '', '', '', '', now, '', String(day.details), audience]);
+  }
+  if (!added.length){
+    added.push([shareId, actor.userId, actor.name||'', dayName, '', '', '', '', '', now, '', '', audience]);
   }
   rewriteBody_(sh, SHARED_HEADERS, kept.concat(added));
-  return { ok:true, shareId:shareId };
+  return { ok:true, shareId:shareId, shared: visibleShared_(actor) };
 }
 
 function unshareDay_L(actor, body){
@@ -620,7 +679,7 @@ function unshareDay_L(actor, body){
   const list = readSharedList_();
   const hit = nullFind_(list, function(s){ return s.shareId===shareId; });
   if (!hit) return { ok:false, error:'Not in the pool' };
-  if (hit.ownerUserId !== actor.userId) return { ok:false, error:'You can only unshare a day you shared' };
+  if (canonUser_(hit.ownerUserId) !== canonUser_(actor.userId)) return { ok:false, error:'You can only unshare a day you shared' };
   const sh = getSheet(getSS(), SHEET_SHARED, SHARED_HEADERS);
   const kept = readBody_(sh, SHARED_HEADERS).filter(function(r){ return String(r[0]) !== shareId; });
   rewriteBody_(sh, SHARED_HEADERS, kept);
