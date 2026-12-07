@@ -1,0 +1,310 @@
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+function makeSheet(){
+  const rows = [];
+  function lastRow(){
+    for (let i = rows.length - 1; i >= 0; i--){
+      if ((rows[i] || []).some(c => c !== '' && c != null)) return i + 1;
+    }
+    return 0;
+  }
+  return {
+    getLastRow: lastRow,
+    getLastColumn(){ return rows.reduce((m, r) => Math.max(m, (r || []).length), 0); },
+    getRange(r, c, numRows, numCols){
+      const nR = numRows == null ? 1 : numRows;
+      const nC = numCols == null ? 1 : numCols;
+      return {
+        setValues(vals){
+          for (let i = 0; i < vals.length; i++){
+            const rr = r - 1 + i;
+            while (rows.length <= rr) rows.push([]);
+            for (let j = 0; j < vals[i].length; j++) rows[rr][c - 1 + j] = vals[i][j];
+          }
+        },
+        getValues(){
+          const out = [];
+          for (let i = 0; i < nR; i++){
+            const src = rows[r - 1 + i] || [];
+            const line = [];
+            for (let j = 0; j < nC; j++){
+              const v = src[c - 1 + j];
+              line.push(v === undefined ? '' : v);
+            }
+            out.push(line);
+          }
+          return out;
+        },
+        clearContent(){
+          for (let i = 0; i < nR; i++){
+            const rr = rows[r - 1 + i];
+            if (!rr) continue;
+            for (let j = 0; j < nC; j++) rr[c - 1 + j] = '';
+          }
+        }
+      };
+    },
+    setFrozenRows(){},
+    clear(){ rows.length = 0; },
+    _rows: rows
+  };
+}
+
+function load(){
+  const code = fs.readFileSync(path.join(__dirname, '..', 'Code.gs'), 'utf8');
+  const state = { failLock: false };
+  const context = {
+    console,
+    KH_SS: null,
+    KH_TEST_FAIL_DROP: false,
+    SpreadsheetApp: { getActiveSpreadsheet(){ return context.KH_SS; } },
+    LockService: {
+      getScriptLock(){
+        return {
+          waitLock(){
+            if (state.failLock) throw new Error('lock timeout');
+            if (state.held) throw new Error('reentered');
+            state.held = true;
+          },
+          releaseLock(){ state.held = false; }
+        };
+      }
+    },
+    Utilities: {
+      formatDate(date, tz, fmt){
+        const z = n => String(n).padStart(2, '0');
+        const y = date.getFullYear(), m = z(date.getMonth() + 1), d = z(date.getDate());
+        if (String(fmt).indexOf('MM') === -1 && String(fmt).indexOf('-') === -1) return '' + y + m + d;
+        return y + '-' + m + '-' + d;
+      }
+    },
+    Session: { getScriptTimeZone(){ return 'America/New_York'; } },
+    ContentService: {
+      MimeType: { JSON: 'JSON' },
+      createTextOutput(s){ return { body: s, setMimeType(){ return this; } }; }
+    },
+    HtmlService: {
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+      createHtmlOutput(html){
+        const o = { _html: html };
+        o.setTitle = () => o;
+        o.addMetaTag = () => o;
+        o.setXFrameOptionsMode = () => o;
+        return o;
+      }
+    }
+  };
+  context.state = state;
+  context.KH_SS = {
+    _sheets: {},
+    getSheetByName(n){ return this._sheets[n] || null; },
+    insertSheet(n){ this._sheets[n] = makeSheet(); return this._sheets[n]; },
+    names(){ return Object.keys(this._sheets); }
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  context.post = (action, extra) => JSON.parse(context.doPost({
+    postData: { contents: JSON.stringify(Object.assign({ action }, extra || {})) }
+  }).body);
+  return context;
+}
+
+function wo(id, name, sets, extra){
+  return Object.assign({
+    workoutId: id,
+    date: '2026-12-06',
+    name: 'Day',
+    status: 'completed',
+    updatedAt: 1000,
+    notes: '',
+    exercises: [{
+      name, order: 0, notes: '', equipment: 'Dumbbells', collapsed: false,
+      sets: sets.map((s, i) => Object.assign({ setNumber: i + 1, unit: 'lbs', weight: 50, reps: 8, completed: true }, s))
+    }]
+  }, extra || {});
+}
+
+test('a browser visit with no action is the moved page, not the old app', () => {
+  const g = load();
+  const page = g.doGet({});
+  assert.match(page._html, /mlombardi29\.github\.io\/kinetic-haus/);
+  assert.equal(page._html.includes('Index'), false);
+});
+
+test('dates stored as Date objects become YYYY-MM-DD and weeks start Monday', () => {
+  const g = load();
+  assert.equal(vm.runInContext('ymd(new Date(2026, 6, 4))', g), '2026-07-04');
+  assert.equal(g.weekStartYmd_('2026-12-06'), '2026-11-30');
+  assert.equal(g.weekStartYmd_('2026-12-07'), '2026-12-07');
+  assert.equal(g.weekStartYmd_('2026-12-09'), '2026-12-07');
+});
+
+test('the current phone app still reads and writes only Michael, and cannot see Lorenzo', () => {
+  const g = load();
+  const roster = g.post('listUsers');
+  assert.equal(roster.users[0].needsPin, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(roster.users[0], 'pin'), false);
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  const legacy = g.post('saveWorkout', { workout: wo('wM', 'Bench Press', [{ weight: 100, reps: 5 }]) });
+  assert.equal(legacy.ok, true);
+  const added = g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  assert.equal(added.user.welcome, 'Welcome Sensei Lorenzo 🙏');
+  assert.equal(added.user.userId, 'lorenzo');
+  g.post('saveWorkout', {
+    userId: 'lorenzo', pin: '222',
+    workout: wo('wL', 'Secret Lift', [{ weight: 9, reps: 9 }], { date: '2026-12-03' })
+  });
+  const open = JSON.parse(g.doGet({ parameter: { action: 'getData' } }).body);
+  assert.equal(open.ok, true);
+  assert.equal(open.workouts.length, 1);
+  assert.equal(open.workouts[0].exercises[0].name, 'Bench Press');
+  assert.equal(JSON.stringify(open).includes('Secret Lift'), false);
+  const lz = g.post('getData', { userId: 'lorenzo', pin: '222', today: '2026-12-06' });
+  assert.equal(lz.workouts.length, 1);
+  assert.equal(lz.workouts[0].exercises[0].name, 'Secret Lift');
+  assert.equal(JSON.stringify(lz.workouts).includes('Bench Press'), false);
+  assert.equal(g.post('getData', { userId: 'lorenzo', pin: '999' }).error, 'Wrong PIN');
+  const days = Object.keys(lz.days).sort();
+  assert.deepEqual(days, ['Back, Shoulders & Core', 'Chest & Arms', 'Legs & Functional Core', 'Upper Body & Toning']);
+});
+
+test('a busy lock refuses the write and leaves the sheet untouched', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.state.failLock = true;
+  const res = g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('w1', 'Curl', [{ reps: 8 }]) });
+  assert.equal(res.error, 'busy');
+  const logs = g.KH_SS.getSheetByName('Logs');
+  const body = logs ? logs._rows.slice(1).filter(r => String(r[0] || '').length) : [];
+  assert.equal(body.length, 0);
+});
+
+test('append survives a failed drop, and a stale thinner save is rejected', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('w1', 'Curl', [
+    { weight: 50, reps: 8 }, { weight: 50, reps: 8 }, { weight: 50, reps: 6 }
+  ], { updatedAt: 100 }) });
+  g.KH_TEST_FAIL_DROP = true;
+  const crashed = g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('w1', 'Curl', [
+    { weight: 55, reps: 8 }, { weight: 55, reps: 7 }
+  ], { updatedAt: 200, baseUpdatedAt: 100 }) });
+  assert.equal(crashed.ok, false);
+  const after = g.post('getData', { userId: 'michael', pin: '111' });
+  const sets = after.workouts[0].exercises[0].sets;
+  assert.equal(sets.length, 2);
+  assert.equal(Number(sets[0].weight), 55);
+
+  const thin = g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('w1', 'Curl', [
+    { weight: 10, reps: 1 }
+  ], { updatedAt: 50, baseUpdatedAt: 100 }) });
+  assert.equal(thin.code, 'thinner');
+  const still = g.post('getData', { userId: 'michael', pin: '111' });
+  assert.equal(still.workouts[0].exercises[0].sets.length, 2);
+
+  const allowed = g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('w1', 'Curl', [
+    { weight: 40, reps: 12 }
+  ], { updatedAt: 300, baseUpdatedAt: 200 }) });
+  assert.equal(allowed.ok, true);
+  const gone = g.post('getData', { userId: 'michael', pin: '111' });
+  assert.equal(gone.workouts[0].exercises[0].sets.length, 1);
+  assert.equal(Number(gone.workouts[0].exercises[0].sets[0].weight), 40);
+});
+
+test('one person cannot delete another person\'s workout', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('wM', 'Bench Press', [{ weight: 100, reps: 5 }]) });
+  const denied = g.post('deleteWorkout', { userId: 'lorenzo', pin: '222', workoutId: 'wM' });
+  assert.equal(denied.ok, false);
+  const still = g.post('getData', { userId: 'michael', pin: '111' });
+  assert.equal(still.workouts.length, 1);
+});
+
+test('the house card is counts only, Monday week, and a checked set counts', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('a', 'Bench Press', [{ completed: true }], { date: '2026-12-06' }) });
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('old', 'Squat', [{ completed: true }], { date: '2026-11-29' }) });
+  g.post('saveWorkout', { userId: 'lorenzo', pin: '222', workout: wo('c', 'Secret Lift', [{ completed: true }], { date: '2026-12-03' }) });
+  g.post('saveWorkout', { userId: 'lorenzo', pin: '222', workout: wo('d', 'Secret Lift', [{ completed: false }], { date: '2026-12-05', status: 'in_progress' }) });
+  g.post('saveWorkout', { userId: 'lorenzo', pin: '222', workout: wo('e', 'Secret Lift', [{ completed: true }], { date: '2026-12-06', status: 'in_progress' }) });
+  const house = g.post('getHouse', { userId: 'lorenzo', pin: '222', today: '2026-12-06' });
+  assert.equal(house.ok, true);
+  assert.equal(house.others.length, 1);
+  assert.equal(house.others[0].name, 'Michael');
+  assert.equal(house.others[0].trainedToday, true);
+  assert.equal(house.others[0].weekCount, 1);
+  assert.equal(house.you.weekCount, 2);
+  assert.equal(JSON.stringify(house).includes('Secret'), false);
+  assert.equal(JSON.stringify(house).includes('Bench'), false);
+  const nope = g.post('addUser', { userId: 'lorenzo', pin: '222', name: 'Sam', newPin: '333' });
+  assert.match(nope.error, /Only Michael/);
+});
+
+test('a shared day is a copy: edits and unshare do not cross', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  g.post('saveDay', { userId: 'michael', pin: '111', day: {
+    name: 'Arms',
+    details: 'Warm up the elbows first.',
+    exercises: [{ name: 'Bicep Curl', sets: 2, order: 0, equipment: 'Dumbbells', targetReps: 8, repRange: '5-10', details: 'Elbows pinned. Stop at a clean miss.' }]
+  }});
+  const shared = g.post('shareDay', { userId: 'michael', pin: '111', name: 'Arms' });
+  assert.equal(shared.ok, true);
+  const copied = g.post('copySharedDay', { userId: 'lorenzo', pin: '222', shareId: shared.shareId });
+  assert.equal(copied.name, 'Arms');
+  const freshCopy = g.post('getData', { userId: 'lorenzo', pin: '222' });
+  assert.equal(freshCopy.days.Arms.details, 'Warm up the elbows first.');
+  assert.equal(freshCopy.days.Arms.exercises[0].repRange, '5-10');
+  assert.equal(freshCopy.days.Arms.exercises[0].details, 'Elbows pinned. Stop at a clean miss.');
+  g.post('saveDay', { userId: 'lorenzo', pin: '222', day: {
+    name: 'Arms',
+    exercises: [{ name: 'Hammer Curl', sets: 4, order: 0, equipment: 'Cable', targetReps: 12 }]
+  }});
+  const michael = g.post('getData', { userId: 'michael', pin: '111' });
+  assert.equal(michael.days.Arms.exercises.length, 1);
+  assert.equal(michael.days.Arms.exercises[0].name, 'Bicep Curl');
+  assert.equal(michael.days.Arms.exercises[0].equipment, 'Dumbbells');
+  assert.equal(michael.days.Arms.exercises[0].repRange, '5-10');
+  assert.equal(michael.days.Arms.exercises[0].details, 'Elbows pinned. Stop at a clean miss.');
+  assert.equal(michael.days.Arms.details, 'Warm up the elbows first.');
+  const headers = g.KH_SS.getSheetByName('Days')._rows[0];
+  assert.equal(headers.slice(-2).join(','), 'repRange,details');
+  const pool = michael.shared.find(s => s.shareId === shared.shareId);
+  assert.equal(pool.ownerName, 'Michael');
+  assert.equal(pool.exercises.length, 1);
+  assert.equal(pool.exercises[0].name, 'Bicep Curl');
+  assert.equal(pool.exercises[0].targetReps, 8);
+  assert.equal(pool.exercises[0].repRange, '5-10');
+  assert.equal(pool.exercises[0].details, 'Elbows pinned. Stop at a clean miss.');
+  assert.equal(pool.details, 'Warm up the elbows first.');
+  const denied = g.post('unshareDay', { userId: 'lorenzo', pin: '222', shareId: shared.shareId });
+  assert.equal(denied.ok, false);
+  assert.equal(g.post('unshareDay', { userId: 'michael', pin: '111', shareId: shared.shareId }).ok, true);
+  const lz = g.post('getData', { userId: 'lorenzo', pin: '222' });
+  assert.equal(lz.days.Arms.exercises[0].name, 'Hammer Curl');
+  assert.equal(lz.days.Arms.details || '', '');
+  assert.equal(lz.shared.length, 0);
+});
+
+test('opening the app takes a Logs backup, and a second open the same week does not add another', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('saveWorkout', { workout: wo('w1', 'Curl', [{ reps: 8 }]) });
+  g.post('getData');
+  const backups = g.KH_SS.names().filter(n => n.indexOf('LogsBackup_') === 0);
+  assert.equal(backups.length, 1);
+  const tab = g.KH_SS.getSheetByName(backups[0]);
+  const flat = JSON.stringify(tab._rows);
+  assert.match(flat, /Curl/);
+  g.post('getData');
+  assert.equal(g.KH_SS.names().filter(n => n.indexOf('LogsBackup_') === 0).length, 1);
+});

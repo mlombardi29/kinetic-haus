@@ -1,0 +1,57 @@
+# After a merge to main, push Code.gs and point the EXISTING Web App
+# at a new version. The /exec address does not change.
+#
+# The job does nothing until all three secrets exist. A merge before that
+# still updates the phone page (GitHub Pages) and leaves the Sheet script
+# exactly as it is.
+name: Deploy Apps Script
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip until the Apps Script secrets exist
+        id: gate
+        env:
+          CLASPRC: ${{ secrets.APPS_SCRIPT_CLASPRC }}
+          SCRIPT_ID: ${{ secrets.APPS_SCRIPT_SCRIPT_ID }}
+          DEPLOYMENT_ID: ${{ secrets.APPS_SCRIPT_DEPLOYMENT_ID }}
+        run: |
+          if [ -z "$CLASPRC" ] || [ -z "$SCRIPT_ID" ] || [ -z "$DEPLOYMENT_ID" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Apps Script deploy skipped. One or more secrets are not set, so the live script was not changed."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push Code.gs and update the existing deployment
+        if: steps.gate.outputs.skip != 'true'
+        env:
+          CLASPRC: ${{ secrets.APPS_SCRIPT_CLASPRC }}
+          SCRIPT_ID: ${{ secrets.APPS_SCRIPT_SCRIPT_ID }}
+          DEPLOYMENT_ID: ${{ secrets.APPS_SCRIPT_DEPLOYMENT_ID }}
+        run: |
+          set -euo pipefail
+          npm install -g @google/clasp@2.4.2
+          umask 077
+          printf '%s' "$CLASPRC" > "$HOME/.clasprc.json"
+          work="$(mktemp -d)"
+          cp Code.gs "$work/Code.gs.ours"
+          cd "$work"
+          printf '{ "scriptId": "%s", "fileExtension": "gs" }\n' "$SCRIPT_ID" > .clasp.json
+          # Pull first so the project timezone, the manifest, and any other
+          # files (including the old Index page) are kept. Only Code.gs is replaced.
+          clasp pull
+          cp Code.gs.ours Code.gs
+          # The moved page is built inside Code.gs. The old Index.html is a
+          # stale copy of the app and must not be pushed back up.
+          rm -f Index.html Index.js
+          clasp push --force
+          clasp deploy -i "$DEPLOYMENT_ID" -d "Kinetic Haus ${GITHUB_SHA::7}"

@@ -1,165 +1,393 @@
 /*************************************************************************
  * KINETIC HAUS — Google Apps Script backend
  * -----------------------------------------------------------------------
- * Reads/writes a Google Sheet that powers the Kinetic Haus workout app.
+ * One Google Sheet ("Workout App") is the source of truth.
  *
- * SHEETS (auto-created on first run):
- *   • Logs      – one row PER SET (human-readable history)
- *   • Days      – one row PER EXERCISE in a workout-day template
- *   • Settings  – key/value (unit preference, etc.)
+ * TABS (created automatically the first time this script runs):
+ *   Logs          one row per set
+ *   Days          one row per exercise in a person's own day list
+ *   Settings      key/value leftovers (unit, last backup date, …)
+ *   People        one row per person (name, PIN, welcome, maxes-from)
+ *   Shared        the shared-day pool (structure only, never logs or maxes)
+ *   LogsBackup_*  a full copy of Logs, refreshed about once a week
  *
- * DEPLOY (see SETUP.md for screenshots-style walkthrough):
- *   1. Open your Google Sheet → Extensions → Apps Script.
- *   2. Delete any sample code, paste this whole file, click Save.
- *   3. Click "Deploy" → "New deployment".
- *   4. Type = "Web app".
- *        - Description: Kinetic Haus
- *        - Execute as: Me
- *        - Who has access: Anyone
- *   5. Deploy → Authorize → copy the "Web app URL" (ends in /exec).
- *   6. Paste that URL into the app's Settings (gear icon).
+ * Logs columns added at the END (old cells are not shifted):
+ *   userId, equipment, revision
+ * Days columns added at the END:
+ *   userId, equipment, targetReps, repRange, details
+ * A day-level how-to is one extra row for that day with a blank exercise
+ * name and the text in details. It is not an exercise.
+ * A blank userId is Michael. The phone app that is live today does not send
+ * a userId; those calls keep reading and writing Michael's rows only.
  *
- * After changing this code you must "Deploy → Manage deployments →
- * edit (pencil) → Version: New version → Deploy" for changes to go live.
+ * DEPLOY
+ *   After this file is on main, GitHub Actions pushes it and updates the
+ *   existing Web App (same /exec address) once the three secrets exist.
+ *   Until those secrets exist, the action skips and nothing is deployed.
  *************************************************************************/
 
 const SHEET_LOGS = 'Logs';
 const SHEET_DAYS = 'Days';
 const SHEET_SETTINGS = 'Settings';
+const SHEET_PEOPLE = 'People';
+const SHEET_SHARED = 'Shared';
 
 const LOG_HEADERS = ['workoutId','date','workoutName','status','exercise','exerciseOrder',
-                     'setNumber','weight','reps','unit','completed','exerciseNotes','workoutNotes','updatedAt','collapsed'];
-const DAY_HEADERS = ['dayName','exercise','defaultSets','order'];
+  'setNumber','weight','reps','unit','completed','exerciseNotes','workoutNotes','updatedAt','collapsed',
+  'userId','equipment','revision'];
+const DAY_HEADERS = ['dayName','exercise','defaultSets','order','userId','equipment','targetReps','repRange','details'];
 const SET_HEADERS = ['key','value'];
+const PEOPLE_HEADERS = ['userId','name','pin','welcome','maxesFrom','isOwner','unit','bodyWeight','typePrefs'];
+const SHARED_HEADERS = ['shareId','ownerUserId','ownerName','title','exercise','equipment','defaultSets','targetReps','order','sharedAt','repRange','details'];
+
+const STARTER_DAYS = [
+  ['Legs & Functional Core', ['Squats:4','Romanian Deadlifts:3','Lunges:3','Leg Raises:3','Leg Presses:4','Mountain Climbers:3','Side Planks:3']],
+  ['Upper Body & Toning', ['Push-Ups:3','Incline Dumbbell Flies:3','Chin-Ups:3','Dumbbell Concentration Curls:3','Tricep Kickbacks:3','Arnold Presses:3','Leg Raises:3']],
+  ['Chest & Arms', ['Dumbbell Press:4','Incline Dumbbell Press:3','Dumbbell Flies:3','Bicep Curls:3','Incline Tricep Dips:3','Hammer Curls:3','Diamond Push-Ups:3']],
+  ['Back, Shoulders & Core', ['Chin-Ups:3','One-Arm Dumbbell Rows:3','Reverse Flies:3','Shoulder Press:4','Lateral Raises:3','Russian Twists:3','Plank with Shoulder Taps:3']]
+];
 
 /* ------------------------- HTTP entry points ------------------------- */
 
 function doGet(e){
-  // If a data action is requested, return JSON (used by the standalone HTML).
   const action = e && e.parameter && e.parameter.action;
   if (action) {
     try {
       if (action === 'getData') return json(getData());
+      if (action === 'listUsers') return json(listUsers());
       return json({ ok:false, error:'Unknown action: ' + action });
     } catch (err) {
       return json({ ok:false, error:String(err) });
     }
   }
-  // Otherwise serve the app page itself (ALL-IN-ONE mode).
-  // Requires an HTML file named "Index" in this Apps Script project.
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Kinetic Haus')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  return movedPage_();
 }
 
 function doPost(e){
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    const action = body.action;
-    let result;
-    switch (action){
-      case 'saveWorkout':    result = saveWorkout(body.workout); break;
-      case 'deleteWorkout':  result = deleteWorkout(body.workoutId); break;
-      case 'saveDay':        result = saveDay(body.day, body.oldName); break;
-      case 'deleteDay':      result = deleteDay(body.name); break;
-      case 'saveSettings':   result = saveSettings(body.settings); break;
-      case 'getData':        result = getData(); break;
-      default:               result = { ok:false, error:'Unknown action: ' + action };
-    }
-    return json(result);
+    return json(withLock(function(){ return dispatch_(body); }));
   } catch (err){
     return json({ ok:false, error:String(err) });
   }
 }
 
-/* ------------------------------ READ -------------------------------- */
-
-function getData_L(){
-  const ss = getSS();
-  const logs = sheetRows(ss, SHEET_LOGS, LOG_HEADERS);
-  const days = sheetRows(ss, SHEET_DAYS, DAY_HEADERS);
-  const sett = sheetRows(ss, SHEET_SETTINGS, SET_HEADERS);
-
-  // ---- group log rows into workouts ----
-  const wmap = {};
-  logs.forEach(r => {
-    const id = r.workoutId; if (!id) return;
-    if (!wmap[id]) wmap[id] = {
-      workoutId:id, date:ymd(r.date), name:String(r.workoutName||''), status:r.status||'completed',
-      notes:String(r.workoutNotes||''), updatedAt:Number(r.updatedAt)||0, exercises:[], _exidx:{}
-    };
-    const w = wmap[id];
-    if (r.workoutNotes) w.notes = r.workoutNotes;
-    if (Number(r.updatedAt) > w.updatedAt) w.updatedAt = Number(r.updatedAt);
-    const exKey = r.exercise + '|' + r.exerciseOrder;
-    if (w._exidx[exKey] === undefined){
-      w._exidx[exKey] = w.exercises.length;
-      w.exercises.push({ name:r.exercise, order:Number(r.exerciseOrder)||0, notes:r.exerciseNotes||'',
-        collapsed: (r.collapsed===true || String(r.collapsed).toUpperCase()==='TRUE'), sets:[] });
-    }
-    const ex = w.exercises[w._exidx[exKey]];
-    if (r.exerciseNotes) ex.notes = r.exerciseNotes;
-    ex.sets.push({
-      setNumber:Number(r.setNumber)||ex.sets.length+1,
-      weight: r.weight===''?'':String(r.weight),
-      reps:   r.reps===''?'':String(r.reps),
-      unit:   r.unit || 'kg',
-      completed: r.completed===true || String(r.completed).toUpperCase()==='TRUE',
-      _updatedAt: stamp_(r.updatedAt)
-    });
-  });
-  const workouts = Object.keys(wmap).map(id => {
-    const w = wmap[id]; delete w._exidx;
-    w.exercises.sort((a,b)=>a.order-b.order);
-    // Drop repeated setNumbers before the app sums reps. See dedupeSets_.
-    w.exercises.forEach(ex => { ex.sets = dedupeSets_(ex.sets); });
-    return w;
-  }).sort((a,b)=> String(b.date||'').localeCompare(String(a.date||'')) || (b.updatedAt||0)-(a.updatedAt||0));
-
-  // ---- group day rows into templates ----
-  const dmap = {};
-  days.forEach(r => {
-    const n = r.dayName; if (!n) return;
-    if (!dmap[n]) dmap[n] = { name:n, exercises:[] };
-    dmap[n].exercises.push({ name:r.exercise, sets:Number(r.defaultSets)||1, order:Number(r.order)||0 });
-  });
-  Object.values(dmap).forEach(d => d.exercises.sort((a,b)=>a.order-b.order));
-
-  // ---- settings ----
-  const settings = {};
-  sett.forEach(r => { if (r.key) settings[r.key] = r.value; });
-  if (!settings.unit) settings.unit = 'lbs';
-
-  return { ok:true, workouts:workouts, days:dmap, settings:settings };
+function dispatch_(body){
+  const action = body.action;
+  if (action === 'listUsers') return listUsers_L();
+  if (action === 'setInitialPin') return setInitialPin_L(body);
+  let actor = null;
+  if (body.userId) {
+    const gate = requireUser_L(body);
+    if (gate.error) return { ok:false, error:gate.error };
+    actor = gate.user;
+  }
+  switch (action){
+    case 'saveWorkout':    return saveWorkout_L(body.workout, actor);
+    case 'deleteWorkout':  return deleteWorkout_L(body.workoutId, actor);
+    case 'saveDay':        return saveDay_L(body.day, actor, body.oldName||'');
+    case 'deleteDay':      return deleteDay_L(body.name, actor);
+    case 'saveSettings':   return saveSettings_L(body.settings, actor);
+    case 'getData':        return getData_L(actor, body.today||'');
+    case 'getHouse':       return actor ? getHouse_L(actor, body.today||'') : { ok:false, error:'Sign in required' };
+    case 'addUser':        return addUser_L(actor, body);
+    case 'resetPin':       return resetPin_L(actor, body);
+    case 'changePin':      return changePin_L(actor, body);
+    case 'resetMaxes':     return resetMaxes_L(actor, body);
+    case 'shareDay':       return shareDay_L(actor, body);
+    case 'unshareDay':     return unshareDay_L(actor, body);
+    case 'copySharedDay':  return copySharedDay_L(actor, body);
+    default:               return { ok:false, error:'Unknown action: ' + action };
+  }
 }
 
-/* July 2026 save race wrote the same setNumber more than once for one
-   workout. LockService now stops new races, but those old Sheet rows are
-   still there, and the app sums every completed set it is given. Keep one
-   row per setNumber — newest updatedAt, and the later row when the times
-   match. If weight/reps/completed disagree, still keep that one winner;
-   do not blend the copies. Then order by setNumber, so a duplicated 3×6
-   loads as three sets. */
+/* Global wrappers for google.script.run (the Pages app uses doPost).
+   Extra args are ignored by the phone app that is live today. */
+function getData(userId, pin, today){
+  return withLock(function(){
+    if (!userId) return getData_L(null);
+    const gate = requireUser_L({ userId:userId, pin:pin });
+    if (gate.error) return { ok:false, error:gate.error };
+    return getData_L(gate.user, today||'');
+  });
+}
+function listUsers(){ return withLock(listUsers_L); }
+function saveWorkout(w, userId, pin){ return withUser_(userId, pin, function(actor){ return saveWorkout_L(w, actor); }); }
+function deleteWorkout(id, userId, pin){ return withUser_(userId, pin, function(actor){ return deleteWorkout_L(id, actor); }); }
+function saveDay(day, oldName, userId, pin){ return withUser_(userId, pin, function(actor){ return saveDay_L(day, actor, oldName||''); }); }
+function deleteDay(name, userId, pin){ return withUser_(userId, pin, function(actor){ return deleteDay_L(name, actor); }); }
+function saveSettings(s, userId, pin){ return withUser_(userId, pin, function(actor){ return saveSettings_L(s, actor); }); }
+function withUser_(userId, pin, fn){
+  return withLock(function(){
+    if (!userId) return fn(null);
+    const gate = requireUser_L({ userId:userId, pin:pin });
+    if (gate.error) return { ok:false, error:gate.error };
+    return fn(gate.user);
+  });
+}
+
+/* ------------------------------ PEOPLE -------------------------------- */
+
+function listUsers_L(){
+  ensureMichael_();
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  return { ok:true, users: people.map(function(p){
+    return { userId:String(p.userId||''), name:String(p.name||''), needsPin: String(p.pin||'')==='' };
+  }) };
+}
+
+function ensureMichael_(){
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  if (people.some(function(p){ return String(p.userId).toLowerCase()==='michael' || String(p.name).toLowerCase()==='michael'; })) return;
+  const map = loadSettingsMap_();
+  const sh = getSheet(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  sh.getRange(sh.getLastRow()+1, 1, 1, PEOPLE_HEADERS.length).setValues([[
+    'michael','Michael','','','', true, map.unit || 'lbs', map.bodyWeight || '', map.typePrefs || ''
+  ]]);
+}
+
+function requireUser_L(body){
+  ensureMichael_();
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, body.userId);
+  if (!u) return { error:'Unknown person' };
+  if (String(u.pin||'')==='') return { error:'Choose a PIN first' };
+  if (String(body.pin) !== String(u.pin)) return { error:'Wrong PIN' };
+  return { user:u, people:people };
+}
+
+function findPerson_(people, idOrName){
+  const q = String(idOrName||'').trim().toLowerCase();
+  if (!q) return null;
+  for (let i=0;i<people.length;i++){
+    if (String(people[i].userId).toLowerCase()===q || String(people[i].name).toLowerCase()===q) return people[i];
+  }
+  return null;
+}
+
+function isOwner_(u){
+  if (!u) return false;
+  const v = u.isOwner;
+  return v===true || String(v).toUpperCase()==='TRUE';
+}
+function isMichaelId_(id){
+  const s = String(id||'').toLowerCase();
+  return s==='' || s==='michael';
+}
+function sameOwner_(rowUser, actor){
+  if (!actor || actor.userId==='michael') return isMichaelId_(rowUser);
+  return String(rowUser||'') === String(actor.userId);
+}
+function actorId_(actor){ return actor ? actor.userId : ''; }
+
+function savePeople_(people){
+  const body = people.map(function(p){
+    return PEOPLE_HEADERS.map(function(h){
+      const v = p[h];
+      return v==null ? '' : v;
+    });
+  });
+  rewriteBody_(getSheet(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS), PEOPLE_HEADERS, body);
+}
+
+function setInitialPin_L(body){
+  ensureMichael_();
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, body.userId);
+  if (!u) return { ok:false, error:'Unknown person' };
+  if (String(u.pin||'')!=='') return { ok:false, error:'PIN already set' };
+  if (!/^\d{3}$/.test(String(body.newPin||''))) return { ok:false, error:'PIN must be 3 digits' };
+  u.pin = String(body.newPin);
+  savePeople_(people);
+  return { ok:true };
+}
+
+function addUser_L(actor, body){
+  if (!isOwner_(actor)) return { ok:false, error:'Only Michael can add people' };
+  const name = String(body.name||'').trim();
+  if (!name) return { ok:false, error:'Name required' };
+  if (!/^\d{3}$/.test(String(body.newPin||''))) return { ok:false, error:'PIN must be 3 digits' };
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  if (findPerson_(people, name)) return { ok:false, error:'That name is already taken' };
+  let id = slug_(name);
+  if (findPerson_(people, id)) id = id + String(people.length);
+  const welcome = String(body.welcome||'').trim() || defaultWelcome_(name);
+  people.push({
+    userId:id, name:name, pin:String(body.newPin), welcome:welcome, maxesFrom:'',
+    isOwner:false, unit:(actor && actor.unit) || 'lbs', bodyWeight:'', typePrefs:''
+  });
+  savePeople_(people);
+  seedStarterDays_(id);
+  return { ok:true, user:{ userId:id, name:name, welcome:welcome } };
+}
+
+function defaultWelcome_(name){
+  if (String(name||'').trim().toLowerCase()==='lorenzo') return 'Welcome Sensei Lorenzo 🙏';
+  return '';
+}
+function slug_(name){
+  const s = String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,'').slice(0,24);
+  return s || ('u'+Date.now().toString(36));
+}
+
+function resetPin_L(actor, body){
+  if (!isOwner_(actor)) return { ok:false, error:'Only Michael can reset a PIN' };
+  if (!/^\d{3}$/.test(String(body.newPin||''))) return { ok:false, error:'PIN must be 3 digits' };
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, body.targetUserId || body.targetName);
+  if (!u) return { ok:false, error:'Unknown person' };
+  u.pin = String(body.newPin);
+  savePeople_(people);
+  return { ok:true };
+}
+
+function changePin_L(actor, body){
+  if (!actor) return { ok:false, error:'Sign in required' };
+  if (String(body.oldPin) !== String(actor.pin)) return { ok:false, error:'Wrong PIN' };
+  if (!/^\d{3}$/.test(String(body.newPin||''))) return { ok:false, error:'PIN must be 3 digits' };
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, actor.userId);
+  if (!u) return { ok:false, error:'Unknown person' };
+  u.pin = String(body.newPin);
+  savePeople_(people);
+  return { ok:true };
+}
+
+function resetMaxes_L(actor, body){
+  if (!actor) return { ok:false, error:'Sign in required' };
+  const raw = String(body.date==null ? '' : body.date);
+  if (raw!=='' && raw!=='clear' && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { ok:false, error:'date' };
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, actor.userId);
+  if (!u) return { ok:false, error:'Unknown person' };
+  u.maxesFrom = (raw==='' || raw==='clear') ? '' : raw;
+  savePeople_(people);
+  return { ok:true, maxesFrom:u.maxesFrom };
+}
+
+/* ------------------------------ READ -------------------------------- */
+
+function getData_L(actor, today){
+  maybeBackupLogs_();
+  ensureMichael_();
+  const ss = getSS();
+  const logs = sheetRows(ss, SHEET_LOGS, LOG_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); });
+  const days = readDayMap_(sheetRows(ss, SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); }));
+  const settings = settingsFor_(actor);
+  const workouts = workoutsFromRows_(logs);
+  const out = { ok:true, workouts:workouts, days:days, settings:settings };
+  if (actor) {
+    out.user = publicUser_(actor.userId);
+    out.shared = readSharedList_();
+    if (today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))) out.house = getHouse_L(actor, today).others;
+  }
+  return out;
+}
+
+function publicUser_(userId){
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, userId) || {};
+  return {
+    userId:String(u.userId||userId), name:String(u.name||''), welcome:String(u.welcome||''),
+    isOwner:isOwner_(u), maxesFrom:String(u.maxesFrom||'')
+  };
+}
+
+function settingsFor_(actor){
+  const map = loadSettingsMap_();
+  if (!actor) {
+    if (!map.unit) map.unit = 'lbs';
+    return map;
+  }
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, actor.userId) || actor;
+  const mine = isMichaelId_(u.userId);
+  return {
+    unit: u.unit || (mine ? (map.unit||'lbs') : 'lbs'),
+    bodyWeight: (u.bodyWeight!=='' && u.bodyWeight!=null) ? u.bodyWeight : (mine ? (map.bodyWeight||'') : ''),
+    typePrefs: u.typePrefs || (mine ? (map.typePrefs||'') : ''),
+    maxesFrom: u.maxesFrom || ''
+  };
+}
+
+function workoutsFromRows_(logs){
+  const byId = {};
+  logs.forEach(function(r){
+    if (!r.workoutId) return;
+    (byId[r.workoutId] = byId[r.workoutId] || []).push(r);
+  });
+  return Object.keys(byId).map(function(id){
+    const rows = pickRevision_(byId[id]);
+    const head = rows[0];
+    const w = {
+      workoutId:id, date:ymd(head.date), name:String(head.workoutName||''), status:head.status||'completed',
+      notes:String(head.workoutNotes||''), updatedAt:0, exercises:[], _exidx:{}
+    };
+    rows.forEach(function(r){
+      if (r.workoutNotes) w.notes = String(r.workoutNotes);
+      if (Number(r.updatedAt) > w.updatedAt) w.updatedAt = Number(r.updatedAt);
+      const exKey = r.exercise + '|' + r.exerciseOrder;
+      if (w._exidx[exKey] === undefined){
+        w._exidx[exKey] = w.exercises.length;
+        w.exercises.push({
+          name:r.exercise, order:Number(r.exerciseOrder)||0, notes:r.exerciseNotes||'',
+          equipment:String(r.equipment||''),
+          collapsed: (r.collapsed===true || String(r.collapsed).toUpperCase()==='TRUE'),
+          sets:[]
+        });
+      }
+      const ex = w.exercises[w._exidx[exKey]];
+      if (r.exerciseNotes) ex.notes = r.exerciseNotes;
+      if (r.equipment) ex.equipment = String(r.equipment);
+      ex.sets.push({
+        setNumber:Number(r.setNumber)||ex.sets.length+1,
+        weight: r.weight===''?'':String(r.weight),
+        reps: r.reps===''?'':String(r.reps),
+        unit: r.unit || 'lbs',
+        completed: r.completed===true || String(r.completed).toUpperCase()==='TRUE',
+        _updatedAt: stamp_(r.updatedAt),
+        _revision: String(r.revision||'')
+      });
+    });
+    delete w._exidx;
+    w.exercises.sort(function(a,b){ return a.order-b.order; });
+    w.exercises.forEach(function(ex){ ex.sets = dedupeSets_(ex.sets); });
+    return w;
+  }).sort(function(a,b){ return String(b.date||'').localeCompare(String(a.date||'')) || (b.updatedAt||0)-(a.updatedAt||0); });
+}
+
+/* Newest revision wins the whole workout. A save that died after the append
+   and before the drop leaves both copies; readers ignore the older one.
+   Rows with no revision are the legacy copy and win only when nothing newer exists. */
+function pickRevision_(rows){
+  let best = '';
+  rows.forEach(function(r){ const rev = String(r.revision||''); if (rev && rev > best) best = rev; });
+  if (!best) return rows;
+  return rows.filter(function(r){ return String(r.revision||'') === best; });
+}
+
 function dedupeSets_(sets){
   const best = {};
-  (sets||[]).forEach(s => {
+  (sets||[]).forEach(function(s){
     const prev = best[s.setNumber];
     if (!prev || (s._updatedAt||0) >= (prev._updatedAt||0)) best[s.setNumber] = s;
   });
-  return Object.keys(best).map(k => {
+  return Object.keys(best).map(function(k){
     const s = best[k];
-    return {
-      setNumber: s.setNumber,
-      weight: s.weight,
-      reps: s.reps,
-      unit: s.unit,
-      completed: s.completed
-    };
-  }).sort((a,b) => a.setNumber - b.setNumber);
+    return { setNumber:s.setNumber, weight:s.weight, reps:s.reps, unit:s.unit, completed:s.completed };
+  }).sort(function(a,b){ return a.setNumber-b.setNumber; });
 }
 
-/* updatedAt is usually a number (Date.now()). Sheets may hand back a Date. */
+/* Timestamp plus a counter so two saves in the same millisecond still order
+   newest-last. String compare is the reader, so the counter is zero-padded. */
+function newRevision_(){
+  if (typeof KH_REV_N === 'undefined' || KH_REV_N == null) KH_REV_N = 0;
+  KH_REV_N++;
+  const n = String(KH_REV_N);
+  const pad = n.length < 6 ? '000000'.slice(n.length) + n : n;
+  return Date.now() + '_' + pad;
+}
+
 function stamp_(v){
   if (v instanceof Date) return isNaN(v.getTime()) ? 0 : v.getTime();
   const n = Number(v);
@@ -168,78 +396,348 @@ function stamp_(v){
 
 /* ------------------------------ WRITE ------------------------------- */
 
-function saveWorkout_L(w){
+function saveWorkout_L(w, actor){
   if (!w || !w.workoutId) return { ok:false, error:'Missing workout' };
   const sh = getSheet(getSS(), SHEET_LOGS, LOG_HEADERS);
-  deleteWorkoutRows_(sh, w.workoutId);
-
+  const existing = rowsForWorkout_(sh, w.workoutId);
+  if (existing.length && !sameOwner_(existing[0].userId, actor)) return { ok:false, error:'That workout belongs to someone else' };
+  const latest = pickRevision_(existing);
+  if (w.baseUpdatedAt!=null && String(w.baseUpdatedAt)!=='' && latest.length){
+    const serverUpdated = latest.reduce(function(m,r){ return Math.max(m, stamp_(r.updatedAt)); }, 0);
+    const serverDone = latest.filter(isCompletedRow_).length;
+    const incomingDone = countCompleted_(w);
+    if (Number(w.baseUpdatedAt) < serverUpdated && incomingDone < serverDone){
+      const built = workoutsFromRows_(latest);
+      return { ok:false, error:'stale', code:'thinner', workout: built[0] || null };
+    }
+  }
+  const revision = newRevision_();
+  const uid = actorId_(actor);
   const now = Date.now();
   const rows = [];
-  (w.exercises||[]).forEach((ex, ei) => {
-    (ex.sets||[]).forEach((s, si) => {
+  (w.exercises||[]).forEach(function(ex, ei){
+    const sets = ex.sets||[];
+    const push = function(s, si){
       rows.push([
         w.workoutId, w.date||'', w.name||'', w.status||'in_progress',
         ex.name||'', (ex.order!=null?ex.order:ei),
-        (s.setNumber!=null?s.setNumber:si+1),
-        s.weight===''?'':Number(s.weight), s.reps===''?'':Number(s.reps),
-        s.unit||'lbs', s.completed===true,
-        ex.notes||'', w.notes||'', w.updatedAt||now, ex.collapsed===true
+        (s && s.setNumber!=null ? s.setNumber : si+1),
+        !s || s.weight==='' ? '' : Number(s.weight),
+        !s || s.reps==='' ? '' : Number(s.reps),
+        (s && s.unit) || 'lbs', !!(s && s.completed===true),
+        ex.notes||'', w.notes||'', w.updatedAt||now, ex.collapsed===true,
+        uid, ex.equipment||'', revision
       ]);
-    });
-    // keep an exercise with zero sets so it isn't lost
-    if (!(ex.sets||[]).length){
-      rows.push([ w.workoutId, w.date||'', w.name||'', w.status||'in_progress',
-        ex.name||'', (ex.order!=null?ex.order:ei), 1, '', '', 'lbs', false,
-        ex.notes||'', w.notes||'', w.updatedAt||now, ex.collapsed===true ]);
-    }
+    };
+    if (sets.length) sets.forEach(push);
+    else push(null, 0);
   });
-  if (rows.length){
-    sh.getRange(sh.getLastRow()+1, 1, rows.length, LOG_HEADERS.length).setValues(rows);
+  if (!rows.length){
+    rows.push([w.workoutId, w.date||'', w.name||'', w.status||'in_progress', '', 0, 1, '', '', 'lbs', false, '', w.notes||'', w.updatedAt||now, false, uid, '', revision]);
   }
-  return { ok:true };
+  // Append first. If the drop below dies, the new copy is already on the Sheet
+  // and readers prefer it over the older revision.
+  sh.getRange(sh.getLastRow()+1, 1, rows.length, LOG_HEADERS.length).setValues(rows);
+  if (typeof KH_TEST_FAIL_DROP !== 'undefined' && KH_TEST_FAIL_DROP){
+    KH_TEST_FAIL_DROP = false;
+    throw new Error('drop failed');
+  }
+  dropOldRevisions_(sh, w.workoutId, revision);
+  return { ok:true, updatedAt:w.updatedAt||now, revision:revision };
 }
 
-function deleteWorkout_L(workoutId){
+function isCompletedRow_(r){
+  return r.completed===true || String(r.completed).toUpperCase()==='TRUE';
+}
+function countCompleted_(w){
+  let n = 0;
+  (w.exercises||[]).forEach(function(ex){
+    (ex.sets||[]).forEach(function(s){ if (s && s.completed===true) n++; });
+  });
+  return n;
+}
+
+function rowsForWorkout_(sh, workoutId){
+  return sheetRows(getSS(), SHEET_LOGS, LOG_HEADERS).filter(function(r){ return String(r.workoutId)===String(workoutId); });
+}
+
+function dropOldRevisions_(sh, workoutId, revision){
+  const all = readBody_(sh, LOG_HEADERS);
+  const kept = all.filter(function(r){
+    if (String(r[0]) !== String(workoutId)) return true;
+    return String(r[17]||'') === String(revision);
+  });
+  rewriteBody_(sh, LOG_HEADERS, kept);
+}
+
+function deleteWorkout_L(workoutId, actor){
   if (!workoutId) return { ok:false, error:'Missing workoutId' };
   const sh = getSheet(getSS(), SHEET_LOGS, LOG_HEADERS);
-  deleteWorkoutRows_(sh, workoutId);
+  const existing = rowsForWorkout_(sh, workoutId);
+  if (existing.length && !sameOwner_(existing[0].userId, actor)) return { ok:false, error:'That workout belongs to someone else' };
+  const all = readBody_(sh, LOG_HEADERS);
+  const kept = all.filter(function(r){ return String(r[0]) !== String(workoutId); });
+  rewriteBody_(sh, LOG_HEADERS, kept);
   return { ok:true };
 }
 
-function saveDay_L(day, oldName){
+/* ------------------------------ DAYS -------------------------------- */
+
+function readDayMap_(rows){
+  const dmap = {};
+  rows.forEach(function(r){
+    if (!r.dayName) return;
+    if (!dmap[r.dayName]) dmap[r.dayName] = { name:r.dayName, details:'', exercises:[] };
+    // A blank exercise name is the day's own how-to, not a movement.
+    if (!String(r.exercise||'').trim()){
+      if (String(r.details||'').trim()) dmap[r.dayName].details = String(r.details);
+      return;
+    }
+    dmap[r.dayName].exercises.push({
+      name:r.exercise, sets:Number(r.defaultSets)||1, order:Number(r.order)||0,
+      equipment:String(r.equipment||''),
+      targetReps: r.targetReps==='' || r.targetReps==null ? '' : (Number(r.targetReps)||0),
+      repRange: String(r.repRange||''),
+      details: String(r.details||'')
+    });
+  });
+  Object.keys(dmap).forEach(function(n){ dmap[n].exercises.sort(function(a,b){ return a.order-b.order; }); });
+  return dmap;
+}
+
+function saveDay_L(day, actor, oldName){
   if (!day || !day.name) return { ok:false, error:'Missing day' };
   const sh = getSheet(getSS(), SHEET_DAYS, DAY_HEADERS);
-  if (oldName) deleteDayRows_(sh, oldName);
-  deleteDayRows_(sh, day.name);
-  const rows = (day.exercises||[]).map((e,i)=>[ day.name, e.name||'', Number(e.sets)||1, (e.order!=null?e.order:i) ]);
-  if (rows.length){
-    sh.getRange(sh.getLastRow()+1, 1, rows.length, DAY_HEADERS.length).setValues(rows);
+  const uid = actorId_(actor);
+  const all = readBody_(sh, DAY_HEADERS);
+  const dropName = {};
+  dropName[String(day.name)] = true;
+  if (oldName) dropName[String(oldName)] = true;
+  const kept = all.filter(function(r){
+    if (!dropName[String(r[0])]) return true;
+    return !sameOwner_(r[4], actor);
+  });
+  const added = (day.exercises||[]).map(function(e,i){
+    return [day.name, e.name||'', Number(e.sets)||1, (e.order!=null?e.order:i), uid, e.equipment||'',
+      e.targetReps===''||e.targetReps==null ? '' : Number(e.targetReps),
+      String(e.repRange||''), String(e.details||'')];
+  });
+  if (String(day.details||'').trim()){
+    added.push([day.name, '', '', '', uid, '', '', '', String(day.details)]);
+  }
+  rewriteBody_(sh, DAY_HEADERS, kept.concat(added));
+  return { ok:true };
+}
+
+function deleteDay_L(name, actor){
+  if (!name) return { ok:false, error:'Missing name' };
+  const sh = getSheet(getSS(), SHEET_DAYS, DAY_HEADERS);
+  const kept = readBody_(sh, DAY_HEADERS).filter(function(r){
+    if (String(r[0]) !== String(name)) return true;
+    return !sameOwner_(r[4], actor);
+  });
+  rewriteBody_(sh, DAY_HEADERS, kept);
+  return { ok:true };
+}
+
+function seedStarterDays_(userId){
+  const actor = { userId:userId };
+  STARTER_DAYS.forEach(function(pair){
+    const exercises = pair[1].map(function(s,i){
+      const bits = String(s).split(':');
+      return { name:bits[0], sets:Number(bits[1])||3, order:i, equipment:'', targetReps:'' };
+    });
+    saveDay_L({ name:pair[0], exercises:exercises }, actor, '');
+  });
+}
+
+/* ------------------------------ SHARED -------------------------------- */
+
+function readSharedList_(){
+  const rows = sheetRows(getSS(), SHEET_SHARED, SHARED_HEADERS);
+  const map = {};
+  const order = [];
+  rows.forEach(function(r){
+    if (!r.shareId) return;
+    if (!map[r.shareId]){
+      map[r.shareId] = {
+        shareId:String(r.shareId), ownerUserId:String(r.ownerUserId||''), ownerName:String(r.ownerName||''),
+        title:String(r.title||''), sharedAt:String(r.sharedAt||''), details:'', exercises:[]
+      };
+      order.push(r.shareId);
+    }
+    if (!String(r.exercise||'').trim()){
+      if (String(r.details||'').trim()) map[r.shareId].details = String(r.details);
+      return;
+    }
+    map[r.shareId].exercises.push({
+      name:r.exercise, sets:Number(r.defaultSets)||1, order:Number(r.order)||0,
+      equipment:String(r.equipment||''),
+      targetReps: r.targetReps===''||r.targetReps==null ? '' : (Number(r.targetReps)||0),
+      repRange: String(r.repRange||''),
+      details: String(r.details||'')
+    });
+  });
+  return order.map(function(id){
+    map[id].exercises.sort(function(a,b){ return a.order-b.order; });
+    return map[id];
+  });
+}
+
+function shareDay_L(actor, body){
+  if (!actor) return { ok:false, error:'Sign in required' };
+  const dayName = String(body.name||'').trim();
+  const days = readDayMap_(sheetRows(getSS(), SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); }));
+  const day = days[dayName];
+  if (!day) return { ok:false, error:'Day not found' };
+  const shareId = 's_'+actor.userId+'_'+slug_(dayName);
+  const sh = getSheet(getSS(), SHEET_SHARED, SHARED_HEADERS);
+  const kept = readBody_(sh, SHARED_HEADERS).filter(function(r){ return String(r[0]) !== shareId; });
+  const now = Date.now();
+  const added = day.exercises.map(function(e,i){
+    return [shareId, actor.userId, actor.name||'', dayName, e.name||'', e.equipment||'', Number(e.sets)||1,
+      e.targetReps===''||e.targetReps==null?'':Number(e.targetReps), (e.order!=null?e.order:i), now,
+      String(e.repRange||''), String(e.details||'')];
+  });
+  if (String(day.details||'').trim()){
+    added.push([shareId, actor.userId, actor.name||'', dayName, '', '', '', '', '', now, '', String(day.details)]);
+  }
+  rewriteBody_(sh, SHARED_HEADERS, kept.concat(added));
+  return { ok:true, shareId:shareId };
+}
+
+function unshareDay_L(actor, body){
+  if (!actor) return { ok:false, error:'Sign in required' };
+  const shareId = String(body.shareId||'');
+  const list = readSharedList_();
+  const hit = nullFind_(list, function(s){ return s.shareId===shareId; });
+  if (!hit) return { ok:false, error:'Not in the pool' };
+  if (hit.ownerUserId !== actor.userId) return { ok:false, error:'You can only unshare a day you shared' };
+  const sh = getSheet(getSS(), SHEET_SHARED, SHARED_HEADERS);
+  const kept = readBody_(sh, SHARED_HEADERS).filter(function(r){ return String(r[0]) !== shareId; });
+  rewriteBody_(sh, SHARED_HEADERS, kept);
+  return { ok:true };
+}
+
+function copySharedDay_L(actor, body){
+  if (!actor) return { ok:false, error:'Sign in required' };
+  const list = readSharedList_();
+  const hit = nullFind_(list, function(s){ return s.shareId===String(body.shareId||''); });
+  if (!hit) return { ok:false, error:'Not in the pool' };
+  const mine = readDayMap_(sheetRows(getSS(), SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); }));
+  let name = hit.title;
+  let n = 2;
+  while (mine[name]) { name = hit.title+' '+n; n++; }
+  saveDay_L({ name:name, details: hit.details||'', exercises: hit.exercises.map(function(e,i){
+    return { name:e.name, sets:e.sets, order:i, equipment:e.equipment, targetReps:e.targetReps, repRange:e.repRange||'', details:e.details||'' };
+  }) }, actor, '');
+  return { ok:true, name:name };
+}
+
+function nullFind_(arr, fn){ for (let i=0;i<arr.length;i++){ if (fn(arr[i])) return arr[i]; } return null; }
+
+/* ------------------------------ HOUSE -------------------------------- */
+
+function getHouse_L(actor, today){
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(today||''))) return { ok:false, error:'date' };
+  const start = weekStartYmd_(today);
+  const end = addDaysYmd_(start, 6);
+  const logs = sheetRows(getSS(), SHEET_LOGS, LOG_HEADERS);
+  const chosen = {};
+  logs.forEach(function(r){
+    if (!r.workoutId || !r.date) return;
+    const date = ymd(r.date);
+    if (date < start || date > end) return;
+    const uid = isMichaelId_(r.userId) ? 'michael' : String(r.userId);
+    const key = uid+'|'+r.workoutId;
+    if (!chosen[key]) chosen[key] = { uid:uid, date:date, done:false };
+    if (isCompletedRow_(r)) chosen[key].done = true;
+  });
+  const tally = {};
+  Object.keys(chosen).forEach(function(k){
+    const c = chosen[k];
+    if (!c.done) return;
+    if (!tally[c.uid]) tally[c.uid] = { week:0, today:false };
+    tally[c.uid].week++;
+    if (c.date === today) tally[c.uid].today = true;
+  });
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const me = isMichaelId_(actor.userId) ? 'michael' : String(actor.userId);
+  const others = [];
+  people.forEach(function(p){
+    const id = String(p.userId);
+    if (id === me) return;
+    const t = tally[id] || { week:0, today:false };
+    others.push({ name:String(p.name||''), trainedToday:!!t.today, weekCount:t.week });
+  });
+  others.sort(function(a,b){ return a.name.localeCompare(b.name); });
+  const mine = tally[me] || { week:0, today:false };
+  return { ok:true, others:others, you:{ weekCount:mine.week } };
+}
+
+function weekStartYmd_(iso){
+  const p = String(iso).split('-').map(Number);
+  const dt = new Date(Date.UTC(p[0], p[1]-1, p[2]));
+  const off = (dt.getUTCDay()+6)%7;
+  dt.setUTCDate(dt.getUTCDate()-off);
+  return ymdUtc_(dt);
+}
+function addDaysYmd_(iso, n){
+  const p = String(iso).split('-').map(Number);
+  const dt = new Date(Date.UTC(p[0], p[1]-1, p[2]));
+  dt.setUTCDate(dt.getUTCDate()+n);
+  return ymdUtc_(dt);
+}
+function ymdUtc_(dt){
+  const z = function(n){ return (n<10?'0':'')+n; };
+  return dt.getUTCFullYear()+'-'+z(dt.getUTCMonth()+1)+'-'+z(dt.getUTCDate());
+}
+
+/* ------------------------------ SETTINGS -------------------------------- */
+
+function saveSettings_L(settings, actor){
+  settings = settings || {};
+  if (!actor) return saveSettingsMapMerge_(settings);
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(people, actor.userId);
+  if (!u) return { ok:false, error:'Unknown person' };
+  if (settings.unit) u.unit = settings.unit;
+  if (Object.prototype.hasOwnProperty.call(settings, 'bodyWeight')) u.bodyWeight = settings.bodyWeight;
+  if (Object.prototype.hasOwnProperty.call(settings, 'typePrefs')) u.typePrefs = settings.typePrefs;
+  savePeople_(people);
+  if (isMichaelId_(u.userId)){
+    const map = loadSettingsMap_();
+    if (settings.unit) map.unit = settings.unit;
+    if (Object.prototype.hasOwnProperty.call(settings, 'bodyWeight')) map.bodyWeight = settings.bodyWeight;
+    if (Object.prototype.hasOwnProperty.call(settings, 'typePrefs')) map.typePrefs = settings.typePrefs;
+    saveSettingsMap_(map);
   }
   return { ok:true };
 }
 
-function deleteDay_L(name){
-  if (!name) return { ok:false, error:'Missing name' };
-  deleteDayRows_(getSheet(getSS(), SHEET_DAYS, DAY_HEADERS), name);
+function saveSettingsMapMerge_(settings){
+  const map = loadSettingsMap_();
+  Object.keys(settings||{}).forEach(function(k){ map[k] = settings[k]; });
+  saveSettingsMap_(map);
   return { ok:true };
 }
-
-function saveSettings_L(settings){
+function loadSettingsMap_(){
+  const map = {};
+  sheetRows(getSS(), SHEET_SETTINGS, SET_HEADERS).forEach(function(r){ if (r.key) map[r.key] = r.value; });
+  return map;
+}
+function saveSettingsMap_(map){
   const sh = getSheet(getSS(), SHEET_SETTINGS, SET_HEADERS);
-  const existing = sheetRows(getSS(), SHEET_SETTINGS, SET_HEADERS);
-  const map = {}; existing.forEach(r=>{ if(r.key) map[r.key]=r.value; });
-  Object.keys(settings||{}).forEach(k => map[k] = settings[k]);
-  // rewrite whole settings sheet
-  const last = sh.getLastRow();
-  if (last > 1) sh.getRange(2,1,last-1,SET_HEADERS.length).clearContent();
-  const rows = Object.keys(map).map(k => [k, map[k]]);
-  if (rows.length) sh.getRange(2,1,rows.length,SET_HEADERS.length).setValues(rows);
-  return { ok:true };
+  const rows = Object.keys(map).map(function(k){ return [k, map[k]]; });
+  rewriteBody_(sh, SET_HEADERS, rows);
 }
 
 /* ----------------------------- helpers ------------------------------ */
 
-function getSS(){ return SpreadsheetApp.getActiveSpreadsheet(); }
+function getSS(){
+  if (typeof KH_SS !== 'undefined' && KH_SS) return KH_SS;
+  return SpreadsheetApp.getActiveSpreadsheet();
+}
 
 function getSheet(ss, name, headers){
   let sh = ss.getSheetByName(name);
@@ -251,7 +749,6 @@ function getSheet(ss, name, headers){
     sh.getRange(1,1,1,headers.length).setValues([headers]);
     sh.setFrozenRows(1);
   } else if (sh.getLastColumn() < headers.length){
-    // migrate: widen header row when new columns are added (e.g. 'collapsed')
     sh.getRange(1,1,1,headers.length).setValues([headers]);
     sh.setFrozenRows(1);
   }
@@ -263,67 +760,112 @@ function sheetRows(ss, name, headers){
   const last = sh.getLastRow();
   if (last < 2) return [];
   const values = sh.getRange(2,1,last-1,headers.length).getValues();
-  return values.map(row => {
+  return values.map(function(row){
     const o = {};
-    headers.forEach((h,i)=> o[h] = row[i]);
+    headers.forEach(function(h,i){ o[h] = row[i]; });
     return o;
-  }).filter(o => String(o[headers[0]]).length > 0);
+  }).filter(function(o){ return String(o[headers[0]]==null?'':o[headers[0]]).length > 0; });
 }
 
-function deleteWorkoutRows_(sh, workoutId){ deleteMatchingRows_(sh, 0, workoutId); }
-function deleteDayRows_(sh, dayName){ deleteMatchingRows_(sh, 0, dayName); }
-
-// delete all rows where column `col` (0-based) equals `value`
-function deleteMatchingRows_(sh, col, value){
+function readBody_(sh, headers){
   const last = sh.getLastRow();
-  if (last < 2) return;
-  const data = sh.getRange(2,1,last-1,sh.getLastColumn()).getValues();
-  for (let i = data.length - 1; i >= 0; i--){
-    if (String(data[i][col]) === String(value)){
-      sh.deleteRow(i + 2);
-    }
-  }
+  if (last < 2) return [];
+  return sh.getRange(2,1,last-1,headers.length).getValues().filter(function(r){
+    return String(r[0]==null?'':r[0]).length > 0;
+  });
 }
 
-/* Serialize all reads/writes with a script lock so parallel requests can't
-   interleave a delete-then-rewrite (which caused partially-saved workouts). */
+function rewriteBody_(sh, headers, body){
+  const width = headers.length;
+  const last = sh.getLastRow();
+  if (last > 1) sh.getRange(2, 1, last-1, width).clearContent();
+  const clean = (body||[]).map(function(r){
+    const copy = r.slice(0, width);
+    while (copy.length < width) copy.push('');
+    return copy;
+  });
+  if (clean.length) sh.getRange(2, 1, clean.length, width).setValues(clean);
+}
+
+/* One lock for the whole request. If we cannot get it, do not read or write.
+   Writing without the lock is what created the July duplicate rows. */
 function withLock(fn){
   const lock = LockService.getScriptLock();
-  try { lock.waitLock(25000); } catch(e){ /* proceed unlocked rather than fail the request */ }
-  try { return fn(); } finally { try { lock.releaseLock(); } catch(e){} }
+  try { lock.waitLock(25000); }
+  catch (e) { return { ok:false, error:'busy' }; }
+  try { return fn(); }
+  finally { try { lock.releaseLock(); } catch (e2) {} }
 }
-function getData(){ return withLock(getData_L); }
-function saveWorkout(w){ return withLock(function(){ return saveWorkout_L(w); }); }
-function deleteWorkout(id){ return withLock(function(){ return deleteWorkout_L(id); }); }
-function saveDay(day, oldName){ return withLock(function(){ return saveDay_L(day, oldName); }); }
-function deleteDay(name){ return withLock(function(){ return deleteDay_L(name); }); }
-function saveSettings(s){ return withLock(function(){ return saveSettings_L(s); }); }
 
-/* Google Sheets often stores a date cell as a real Date value. Normalize any
-   date (Date object OR text) to a plain 'YYYY-MM-DD' string so the app and the
-   sort logic always work with text. */
 function ymd(v){
   if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  return String(v || '');
+  return String(v || '').slice(0, 10);
+}
+function ymdToday_(){
+  return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+}
+function daysBetween_(a, b){
+  const pa = String(a).split('-').map(Number), pb = String(b).split('-').map(Number);
+  const da = Date.UTC(pa[0], pa[1]-1, pa[2]);
+  const db = Date.UTC(pb[0], pb[1]-1, pb[2]);
+  return Math.round((db-da)/86400000);
+}
+
+/* About once a week, copy Logs onto its own tab. A bad save can then be
+   put back from that tab. The copy runs on the next open after 7 days,
+   inside the same lock as the read, and a failure here never fails the read. */
+function maybeBackupLogs_(){
+  try {
+    const map = loadSettingsMap_();
+    const today = ymdToday_();
+    if (map.lastBackup && daysBetween_(map.lastBackup, today) < 7) return;
+    const ss = getSS();
+    const src = getSheet(ss, SHEET_LOGS, LOG_HEADERS);
+    if (src.getLastRow() < 2){
+      map.lastBackup = today;
+      saveSettingsMap_(map);
+      return;
+    }
+    const name = 'LogsBackup_'+today.replace(/-/g,'');
+    let dest = ss.getSheetByName(name);
+    if (!dest) dest = ss.insertSheet(name);
+    else dest.clear();
+    const last = src.getLastRow();
+    const cols = Math.max(src.getLastColumn(), LOG_HEADERS.length);
+    const values = src.getRange(1, 1, last, cols).getValues();
+    if (values.length) dest.getRange(1, 1, values.length, values[0].length).setValues(values);
+    map.lastBackup = today;
+    saveSettingsMap_(map);
+  } catch (e) {}
 }
 
 function json(obj){
-  return ContentService.createTextOutput(JSON.stringify(obj))
+  const out = ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
+  out.data = obj;
+  return out;
+}
+
+function movedPage_(){
+  const html = '<!doctype html><html><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    + '<title>Kinetic Haus</title></head>'
+    + '<body style="margin:0;background:#0a0a0b;color:#f4f4f6;font-family:sans-serif">'
+    + '<div style="max-width:28rem;margin:0 auto;padding:48px 24px">'
+    + '<p style="letter-spacing:.16em;font-size:12px;color:#8b8b96">KINETIC HAUS</p>'
+    + '<h1 style="font-size:32px;margin:12px 0">This app has moved</h1>'
+    + '<p style="line-height:1.45;color:#c8c8d0">The workout tracker now lives on its own page. This address is only the data connection.</p>'
+    + '<p style="margin-top:28px"><a href="https://mlombardi29.github.io/kinetic-haus/" style="display:inline-block;background:#fff;color:#0a0a0b;text-decoration:none;font-weight:700;padding:14px 18px;border-radius:12px">Open Kinetic Haus</a></p>'
+    + '</div></body></html>';
+  return HtmlService.createHtmlOutput(html)
+    .setTitle('Kinetic Haus')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
 /* ============================ DATA REPAIR ============================
  * ONE-TIME cleanup for the July 2026 duplicate-row glitch.
- * Run from the Apps Script editor: pick "runCleanupJuly2026" in the
- * function dropdown (next to Debug), press Run. Safe to run twice.
- *
- * What it does:
- *  1. Removes duplicate copies of the same set everywhere (keeps the
- *     newest copy of each set).
- *  2. Marks the July 4 "Chest & Arms" workout as completed.
- *  3. Replaces the glitched July 22 workout with the real session
- *     (as dictated by the owner on July 22, 2026).
- *  4. Drops blank spacer rows.
+ * Already run. Safe to run twice. Pads rows out to the current header width.
  * ==================================================================== */
 function runCleanupJuly2026(){
   return withLock(function(){
@@ -331,52 +873,50 @@ function runCleanupJuly2026(){
     const last = sh.getLastRow();
     if (last < 2) return 'Logs sheet is empty — nothing to clean.';
     const data = sh.getRange(2,1,last-1,LOG_HEADERS.length).getValues();
-
-    // 1) de-duplicate: keep the LAST copy of each workout+exercise+set
     const map = {}, order = [];
-    data.forEach(r => {
-      if (!String(r[0])) return;                       // skip blank rows
-      const key = [r[0], r[4], r[5], r[6]].join('|');  // workoutId|exercise|order|setNumber
+    data.forEach(function(r){
+      if (!String(r[0])) return;
+      const key = [r[0], r[4], r[5], r[6]].join('|');
       if (!(key in map)) order.push(key);
       map[key] = r.slice();
     });
-    let rows = order.map(k => map[k]);
-
-    // 2) July 4 "Chest & Arms" was real training — mark it finished
-    rows.forEach(r => { if (r[0] === 'w_mr6dju07le4ci') r[3] = 'completed'; });
-
-    // 3) rebuild the July 22 session with the real sets
+    let rows = order.map(function(k){ return map[k]; });
+    rows.forEach(function(r){ if (r[0] === 'w_mr6dju07le4ci') r[3] = 'completed'; });
     const JUL22 = 'w_mrwg9fm1opdg0';
-    const ts = rows.filter(r => r[0] === JUL22)
-                   .reduce((m,r) => Math.max(m, Number(r[13])||0), Date.now());
-    rows = rows.filter(r => r[0] !== JUL22);
-    const EX = [ // [exercise, order, reps, weight, note]
-      ['Chin-Ups',                 0,  6,  '', 'Wide grip'],
-      ['One-Arm Dumbbell Rows',    1, 12,  55, ''],
-      ['Reverse Flies',            2, 12,  70, ''],
-      ['Shoulder Press',           3, 12, 140, ''],
-      ['Lateral Raises',           4, 10,  40, ''],
-      ['Russian Twists',           5, 25,  '', ''],
-      ['Plank with Shoulder Taps', 6, 60,  '', ''],
-      ['Abdominal crunch',         7, 14, 200, ''],
+    const ts = rows.filter(function(r){ return r[0] === JUL22; })
+      .reduce(function(m,r){ return Math.max(m, Number(r[13])||0); }, Date.now());
+    rows = rows.filter(function(r){ return r[0] !== JUL22; });
+    const EX = [
+      ['Chin-Ups', 0, 6, '', 'Wide grip'],
+      ['One-Arm Dumbbell Rows', 1, 12, 55, ''],
+      ['Reverse Flies', 2, 12, 70, ''],
+      ['Shoulder Press', 3, 12, 140, ''],
+      ['Lateral Raises', 4, 10, 40, ''],
+      ['Russian Twists', 5, 25, '', ''],
+      ['Plank with Shoulder Taps', 6, 60, '', ''],
+      ['Abdominal crunch', 7, 14, 200, '']
     ];
-    EX.forEach(e => { for (let s = 1; s <= 3; s++){
+    EX.forEach(function(e){ for (let s = 1; s <= 3; s++){
       rows.push([JUL22, '2026-07-22', 'Back, Shoulders & Core', 'completed',
         e[0], e[1], s, e[3]===''?'':e[3], e[2], 'lbs', true, e[4], '', ts, true]);
     }});
-
-    // 4) rewrite the whole sheet body
-    sh.getRange(2,1,last-1,LOG_HEADERS.length).clearContent();
-    if (rows.length) sh.getRange(2,1,rows.length,LOG_HEADERS.length).setValues(rows);
+    rows = rows.map(function(r){
+      const copy = r.slice(0, LOG_HEADERS.length);
+      while (copy.length < LOG_HEADERS.length) copy.push('');
+      return copy;
+    });
+    rewriteBody_(sh, LOG_HEADERS, rows);
     return 'Cleanup done. Logs now has ' + rows.length + ' rows.';
   });
 }
 
-/* Optional: run once from the editor to pre-create the sheets/headers. */
 function setup(){
   const ss = getSS();
   getSheet(ss, SHEET_LOGS, LOG_HEADERS);
   getSheet(ss, SHEET_DAYS, DAY_HEADERS);
   getSheet(ss, SHEET_SETTINGS, SET_HEADERS);
-  saveSettings({ unit:'lbs' });
+  getSheet(ss, SHEET_PEOPLE, PEOPLE_HEADERS);
+  getSheet(ss, SHEET_SHARED, SHARED_HEADERS);
+  saveSettingsMapMerge_({ unit:'lbs' });
+  ensureMichael_();
 }
