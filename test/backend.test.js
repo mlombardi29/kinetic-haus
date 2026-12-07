@@ -316,6 +316,25 @@ test('a shared day is a copy: edits and unshare do not cross', () => {
   assert.equal(lz.shared.length, 0);
 });
 
+test('Michael stays the owner when the checkbox is not in the original column', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  const sh = g.KH_SS.getSheetByName('People');
+  const header = sh._rows[0];
+  const row = sh._rows[1];
+  const idx = header.indexOf('isOwner');
+  row[idx] = '';
+  header[12] = 'isOwner';
+  row[12] = true;
+  const data = g.post('getData', { userId: 'michael', pin: '111' });
+  assert.equal(data.ok, true);
+  assert.equal(data.user.isOwner, true);
+  assert.equal(data.user.userId, 'michael');
+  row[12] = 'TRUE';
+  const again = g.post('getData', { userId: 'Michael', pin: '111' });
+  assert.equal(again.user.isOwner, true);
+});
+
 test('a capitalized Michael can share, and only the chosen people see it', () => {
   const g = load();
   g.post('setInitialPin', { userId: 'michael', newPin: '111' });
