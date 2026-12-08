@@ -18,7 +18,7 @@ function loadApp(){
     }
   };
   vm.createContext(context);
-  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession, applyServerUser, ownerToolsOn };', context);
+  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession, applyServerUser, ownerToolsOn, beginLoginAttempt, failLoginAttempt, invalidateLoginAttempts };', context);
   const g = context.__kh;
   g.state.workouts = [];
   g.state.maxesFrom = '';
@@ -146,6 +146,19 @@ test('every live exercise gets a specific icon, and unknowns fall back', () => {
   assert.equal(g.exerciseIconKey('Mystery Movement', ''), 'generic');
   assert.equal(g.exerciseIconKey('Incline Dumbbell Press', 'Dumbbells'), 'incline-db');
   assert.equal(g.EX_ICON.generic.includes('<path'), true);
+});
+
+test('a late sign-in failure cannot wipe a successful sign-in', () => {
+  const g = loadApp();
+  g.state.user = { userId: 'michael', name: 'Michael', isOwner: true };
+  g.state.pin = '111';
+  const gen = g.beginLoginAttempt();
+  assert.equal(gen > 0, true);
+  assert.equal(g.beginLoginAttempt(), 0);
+  g.invalidateLoginAttempts();
+  assert.equal(g.failLoginAttempt(gen, { ok: false, error: 'Wrong PIN' }), 'stale');
+  assert.equal(g.state.user.userId, 'michael');
+  assert.equal(g.state.pin, '111');
 });
 
 test('a saved not-owner flag cannot hide Add someone once the Sheet says yes', () => {

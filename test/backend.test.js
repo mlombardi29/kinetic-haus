@@ -365,11 +365,48 @@ test('a capitalized Michael can share, and only the chosen people see it', () =>
   assert.equal(headers[headers.length - 1], 'audience');
 });
 
+test('a PIN check does not read the workout history', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.KH_READS = [];
+  const ok = g.post('checkPin', { userId: 'michael', pin: '111' });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.user.isOwner, true);
+  assert.equal(ok.user.name, 'Michael');
+  assert.equal((g.KH_READS || []).filter(n => n === 'Logs').length, 0);
+  const bad = g.post('checkPin', { userId: 'michael', pin: '999' });
+  assert.equal(bad.error, 'Wrong PIN');
+});
+
+test('getData reads Logs once and the house card matches getHouse', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  g.post('saveWorkout', { workout: wo('blank', 'Squat', [{ completed: true }], { date: '2026-12-06' }) });
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('m2', 'Bench', [{ completed: true }], { date: '2026-12-04' }) });
+  g.post('saveWorkout', { userId: 'lorenzo', pin: '222', workout: wo('lz', 'Curl', [{ completed: true }], { date: '2026-12-06' }) });
+  g.post('saveWorkout', { userId: 'lorenzo', pin: '222', workout: wo('old', 'Curl', [{ completed: true }], { date: '2026-11-01' }) });
+  g.KH_READS = [];
+  const data = g.post('getData', { userId: 'Michael', pin: '111', today: '2026-12-06' });
+  const logsDuringGet = g.KH_READS.filter(n => n === 'Logs').length;
+  const house = g.post('getHouse', { userId: 'Michael', pin: '111', today: '2026-12-06' });
+  assert.equal(data.youWeek, house.you.weekCount);
+  assert.equal(JSON.stringify(data.house), JSON.stringify(house.others));
+  assert.equal(data.youWeek, 2);
+  assert.equal(data.house.length, 1);
+  assert.equal(data.house[0].name, 'Lorenzo');
+  assert.equal(data.house[0].weekCount, 1);
+  assert.equal(logsDuringGet, 1);
+});
+
 test('opening the app takes a Logs backup, and a second open the same week does not add another', () => {
   const g = load();
   g.post('setInitialPin', { userId: 'michael', newPin: '111' });
   g.post('saveWorkout', { workout: wo('w1', 'Curl', [{ reps: 8 }]) });
-  g.post('getData');
+  const first = g.post('getData');
+  assert.equal(first.backupDue, true);
+  assert.equal(g.KH_SS.names().filter(n => n.indexOf('LogsBackup_') === 0).length, 0);
+  g.post('runBackup', { userId: 'michael', pin: '111' });
   const backups = g.KH_SS.names().filter(n => n.indexOf('LogsBackup_') === 0);
   assert.equal(backups.length, 1);
   const tab = g.KH_SS.getSheetByName(backups[0]);

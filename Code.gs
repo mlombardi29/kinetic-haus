@@ -69,6 +69,7 @@ function doGet(e){
 function doPost(e){
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    // The weekly Logs copy is its own locked call (runBackup), not part of getData.
     return json(withLock(function(){ return dispatch_(body); }));
   } catch (err){
     return json({ ok:false, error:String(err) });
@@ -91,6 +92,8 @@ function dispatch_(body){
     case 'saveDay':        return saveDay_L(body.day, actor, body.oldName||'');
     case 'deleteDay':      return deleteDay_L(body.name, actor);
     case 'saveSettings':   return saveSettings_L(body.settings, actor);
+    case 'checkPin':       return actor ? { ok:true, user:userPublic_(actor) } : { ok:false, error:'Sign in required' };
+    case 'runBackup':      return runBackup_L();
     case 'getData':        return getData_L(actor, body.today||'');
     case 'getHouse':       return actor ? getHouse_L(actor, body.today||'') : { ok:false, error:'Sign in required' };
     case 'addUser':        return addUser_L(actor, body);
@@ -113,6 +116,9 @@ function getData(userId, pin, today){
     if (gate.error) return { ok:false, error:gate.error };
     return getData_L(gate.user, today||'');
   });
+}
+function checkPin(userId, pin){
+  return withLock(function(){ return dispatch_({ action:'checkPin', userId:userId, pin:pin }); });
 }
 function listUsers(){ return withLock(listUsers_L); }
 function saveWorkout(w, userId, pin){ return withUser_(userId, pin, function(actor){ return saveWorkout_L(w, actor); }); }
@@ -146,6 +152,7 @@ function resetPin(targetUserId, newPin, userId, pin){
 function resetMaxes(date, userId, pin){
   return withUser_(userId, pin, function(actor){ return resetMaxes_L(actor, { date:date }); });
 }
+function runBackup(){ return withLock(runBackup_L); }
 function getHouse(today, userId, pin){
   return withUser_(userId, pin, function(actor){
     return actor ? getHouse_L(actor, today||'') : { ok:false, error:'Sign in required' };
@@ -164,12 +171,13 @@ function listUsers_L(){
 
 function ensureMichael_(){
   const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
-  if (people.some(function(p){ return String(p.userId).toLowerCase()==='michael' || String(p.name).toLowerCase()==='michael'; })) return;
+  if (people.some(function(p){ return String(p.userId).toLowerCase()==='michael' || String(p.name).toLowerCase()==='michael'; })) return people;
   const map = loadSettingsMap_();
   const sh = getSheet(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
   sh.getRange(sh.getLastRow()+1, 1, 1, PEOPLE_HEADERS.length).setValues([[
     'michael','Michael','','','', true, map.unit || 'lbs', map.bodyWeight || '', map.typePrefs || ''
   ]]);
+  return sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
 }
 
 function requireUser_L(body){
@@ -308,43 +316,57 @@ function resetMaxes_L(actor, body){
 /* ------------------------------ READ -------------------------------- */
 
 function getData_L(actor, today){
-  maybeBackupLogs_();
-  ensureMichael_();
   const ss = getSS();
-  const logs = sheetRows(ss, SHEET_LOGS, LOG_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); });
+  const people = ensureMichael_() || sheetRows(ss, SHEET_PEOPLE, PEOPLE_HEADERS);
+  const logs = sheetRows(ss, SHEET_LOGS, LOG_HEADERS);
+  const mine = logs.filter(function(r){ return sameOwner_(r.userId, actor); });
   const days = readDayMap_(sheetRows(ss, SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); }));
-  const settings = settingsFor_(actor);
-  const workouts = workoutsFromRows_(logs);
+  const map = loadSettingsMap_();
+  const settings = settingsFor_(actor, people, map);
+  const workouts = workoutsFromRows_(mine);
   const out = { ok:true, workouts:workouts, days:days, settings:settings };
+  if (backupDue_(map)) out.backupDue = true;
   if (actor) {
-    out.user = publicUser_(actor.userId);
+    out.user = userPublic_(findPerson_(people, actor.userId) || actor);
     out.shared = visibleShared_(actor);
     if (today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))) {
-      const house = getHouse_L(actor, today);
+      const house = houseFromLogs_(actor, today, logs, people);
       out.house = house.others || [];
       out.youWeek = house.you ? house.you.weekCount : 0;
     }
   }
   return out;
 }
+function backupDue_(map){
+  const today = ymdToday_();
+  return !(map && map.lastBackup && daysBetween_(map.lastBackup, today) < 7);
+}
+function runBackup_L(){
+  maybeBackupLogs_();
+  return { ok:true };
+}
 
-function publicUser_(userId){
-  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
-  const u = findPerson_(people, userId) || {};
+function userPublic_(u){
+  u = u || {};
   return {
-    userId:String(u.userId||userId), name:String(u.name||''), welcome:String(u.welcome||''),
+    userId:String(u.userId||''), name:String(u.name||''), welcome:String(u.welcome||''),
     isOwner:isOwner_(u), maxesFrom:String(u.maxesFrom||'')
   };
 }
+function publicUser_(userId){
+  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  return userPublic_(findPerson_(people, userId) || { userId:userId });
+}
 
-function settingsFor_(actor){
-  const map = loadSettingsMap_();
+function settingsFor_(actor, people, map){
+  const settingsMap = map || loadSettingsMap_();
+  map = settingsMap;
   if (!actor) {
     if (!map.unit) map.unit = 'lbs';
     return map;
   }
-  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
-  const u = findPerson_(people, actor.userId) || actor;
+  const list = people || sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const u = findPerson_(list, actor.userId) || actor;
   const mine = isMichaelId_(u.userId);
   return {
     unit: u.unit || (mine ? (map.unit||'lbs') : 'lbs'),
@@ -715,9 +737,12 @@ function nullFind_(arr, fn){ for (let i=0;i<arr.length;i++){ if (fn(arr[i])) ret
 
 function getHouse_L(actor, today){
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(today||''))) return { ok:false, error:'date' };
+  return houseFromLogs_(actor, today, sheetRows(getSS(), SHEET_LOGS, LOG_HEADERS), sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS));
+}
+function houseFromLogs_(actor, today, logs, people){
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(today||''))) return { ok:false, error:'date' };
   const start = weekStartYmd_(today);
   const end = addDaysYmd_(start, 6);
-  const logs = sheetRows(getSS(), SHEET_LOGS, LOG_HEADERS);
   const chosen = {};
   logs.forEach(function(r){
     if (!r.workoutId || !r.date) return;
@@ -736,7 +761,6 @@ function getHouse_L(actor, today){
     tally[c.uid].week++;
     if (c.date === today) tally[c.uid].today = true;
   });
-  const people = sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
   const me = canonUser_(actor.userId);
   const myName = String(actor.name||'').trim().toLowerCase();
   const others = [];
@@ -843,7 +867,12 @@ function putCell_(o, key, value){
   }
   o[k] = value;
 }
+var KH_READS = null;
+function noteSheetRead_(name){
+  if (KH_READS && KH_READS.push) KH_READS.push(name);
+}
 function sheetRows(ss, name, headers){
+  noteSheetRead_(name);
   const sh = getSheet(ss, name, headers);
   const last = sh.getLastRow();
   if (last < 2) return [];

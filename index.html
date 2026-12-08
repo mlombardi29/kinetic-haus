@@ -855,6 +855,8 @@ async function apiPost(action, payload){
         case 'deleteDay':     return await gasRun('deleteDay', payload.name, uid, pin);
         case 'saveSettings':  return await gasRun('saveSettings', payload.settings, uid, pin);
         case 'getData':       return await gasRun('getData', uid, pin, payload.today||'');
+        case 'checkPin':      return await gasRun('checkPin', uid, pin);
+        case 'runBackup':     return await gasRun('runBackup');
         case 'listUsers':     return await gasRun('listUsers');
         case 'setInitialPin': return await gasRun('setInitialPin', payload.userId, payload.newPin);
         case 'shareDay':      return await gasRun('shareDay', payload.name, payload.with, uid, pin);
@@ -879,7 +881,30 @@ async function apiPost(action, payload){
     return await r.json();
   }catch(e){
     const slow = e && (e.name==='AbortError' || e.name==='TimeoutError');
-    return { ok:false, offline:true, error: slow ? 'That took too long. Nothing was lost.' : 'Could not reach the Sheet. Nothing was lost.' };
+    return { ok:false, offline:true, error: slow ? 'Still loading. Tap to try again.' : 'Still loading. Tap to try again.' };
+  }
+}
+function shouldRetry(res){
+  if(res && res.ok) return false;
+  if(authFailureSignsOut(res)) return false;
+  if(res && res.error && String(res.error).indexOf('Unknown action')>=0) return false;
+  return true;
+}
+async function apiPostRetry(action, payload){
+  const first = await apiPost(action, payload);
+  if(!shouldRetry(first)) return first;
+  return await apiPost(action, payload);
+}
+async function apiGetActionRetry(action){
+  try{
+    const d = await apiGetAction(action);
+    if(d && d.ok) return d;
+    if(!shouldRetry(d)) return d;
+  }catch(e){}
+  try{
+    return await apiGetAction(action);
+  }catch(e){
+    return { ok:false, offline:true, error:'Still loading. Tap to try again.' };
   }
 }
 
@@ -1068,11 +1093,12 @@ function signOutToLogin(msg){
 }
 async function refreshSession(){
   try{
-    const listed = await apiGetAction('listUsers');
+    const listed = await apiGetActionRetry('listUsers');
     if(listed && listed.ok && listed.users){ state.people=listed.users; savePeopleCache(); }
-    const data = await apiPost('getData', { today:todayISO() });
+    const data = await apiPostRetry('getData', { today:todayISO() });
     state.loading=false;
-    if(data && data.ok){ enterSession(data); return; }
+    state.historyLoading=false;
+    if(data && data.ok){ enterSession(data); if(data.backupDue) apiPost('runBackup').catch(()=>{}); return; }
     if(authFailureSignsOut(data)){ signOutToLogin(data.error==='Wrong PIN'?'Wrong PIN':'Sign in again.'); return; }
     state.online=false;
     state.syncNote=friendlyError(data);
@@ -1112,21 +1138,23 @@ async function boot(){
     await refreshSession();
     return;
   }
-  state.loading=true;
+  loadPeopleCache();
   state.view='login';
+  state.loading=!state.people.length;
+  state.loadFailed=false;
   render();
   state.gas = await waitForGAS();
   if(!state.apiUrl && !state.gas) state.apiUrl=loadApiUrl();
-  let listed=null;
-  try{ listed = await apiGetAction('listUsers'); }
-  catch(e){ listed=null; state.loadErr=String(e&&e.message||e); }
+  const listed = await apiGetActionRetry('listUsers');
   state.loading=false;
   if(listed && listed.ok && listed.users){
+    const same=JSON.stringify(state.people||[])===JSON.stringify(listed.users);
     state.people=listed.users;
     savePeopleCache();
     state.legacy=false;
+    state.loadFailed=false;
     state.view='login';
-    render();
+    if(!same && !_loginBusy && !_loginPin.length) render();
     return;
   }
   // The phone site can update before the Sheet script. The old script does not
@@ -1135,9 +1163,11 @@ async function boot(){
     await bootLegacy();
     return;
   }
-  state.loadFailed=true;
-  state.view='login';
-  render();
+  if(!state.people.length){
+    state.loadFailed=true;
+    state.view='login';
+    render();
+  }
 }
 async function bootLegacy(){
   state.legacy=true;
@@ -1190,9 +1220,11 @@ function enterSession(data){
   if(saveQueue.size) flushSaves();
   state.view='home';
   state.loading=false;
+  state.historyLoading=false;
   state.syncNote='';
   saveSession();
   render();
+  if(data && data.backupDue) apiPost('runBackup').catch(()=>{});
 }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
 /* Wait for Google's google.script bridge (Apps-Script-hosted mode). If the
@@ -1448,7 +1480,7 @@ function viewReconnect(){
     <h1 class="font-display font-700 text-2xl">${ loading ? 'Syncing your Sheet…' : 'Offline — not synced' }</h1>
     <p class="text-mute text-sm mt-2 leading-snug">${ loading
       ? 'Loading your history. Everything stays in the Sheet either way.'
-      : 'This phone can’t reach your Sheet right now. Nothing was deleted — your workouts are still there, and they’ll show up here once you’re back online. You can still log a workout.' }</p>
+      : 'Still loading your Sheet. Nothing was deleted. Tap to try again. You can still log a workout.' }</p>
     ${ !loading ? `<button onclick="retryConnect()" class="mt-6 w-full rounded-2xl py-4 font-display font-700 text-lg tracking-wide text-ink btn-press" style="background:var(--volt)">Try again</button>
        <button onclick="openSettings()" class="mt-3 text-xs font-semibold text-mute btn-press py-2">Settings</button>` : '' }
   </div>`;
@@ -1458,8 +1490,8 @@ function viewReconnect(){
 function syncBanner(){
   const n=(state.unsyncedIds||[]).length;
   const hasCloud=!!(state.apiUrl||state.gas);
-  const showLoading=hasCloud && state.loading && !state.cloudLoaded;
-  const showOffline=hasCloud && !state.online && !state.loading;
+  const showLoading=hasCloud && (state.loading || state.historyLoading) && !state.cloudLoaded;
+  const showOffline=hasCloud && !state.online && !state.loading && !state.historyLoading;
   if(!showLoading && !showOffline && !n) return '';
   let title, body, btn='';
   if(n && !state.loading){
@@ -1470,13 +1502,13 @@ function syncBanner(){
       ? `<button onclick="retryUnsynced()" class="mt-2 text-xs font-semibold text-white btn-press">Try uploading again</button>`
       : `<button onclick="retryConnect()" class="mt-2 text-xs font-semibold text-white btn-press">Try again</button>`;
   } else if(showLoading){
-    title = 'Syncing with your Sheet';
-    body = 'Your history will show up as soon as it loads.';
+    title = 'Loading your history';
+    body = 'Your saved workouts will show up in a moment. Nothing was deleted.';
   } else {
-    title = 'Offline — not synced';
+    title = 'Still loading';
     body = state.workouts.length
-      ? 'Showing workouts saved on this phone. Your Sheet couldn’t be reached, so anything newer there isn’t in this list yet.'
-      : 'Your workouts are still in the Sheet. This phone can’t reach it right now, so history isn’t on the screen yet.';
+      ? 'Showing workouts saved on this phone. Anything newer is still on the way.'
+      : 'Your workouts are still in the Sheet. Tap to try again.';
     btn = `<button onclick="retryConnect()" class="mt-2 text-xs font-semibold text-white btn-press">Try again</button>`;
   }
   return `<div class="px-5 mt-4">
@@ -1542,7 +1574,7 @@ function viewLogin(){
     return `${brandBar()}<div class="px-6 pt-20 text-center"><h1 class="font-display font-700 text-2xl">Checking the house…</h1><p class="text-mute text-sm mt-2">${esc(state.loadErr||'Loading the list of names.')}</p></div>`;
   }
   if(state.loadFailed && !state.people.length){
-    return `${brandBar()}<div class="px-6 pt-16 text-center"><h1 class="font-display font-700 text-2xl">Can't reach the Sheet</h1><p class="text-mute text-sm mt-2">Nothing was deleted. Try again when you have a signal.</p><button onclick="boot()" class="mt-6 w-full rounded-2xl py-4 font-display font-700 text-ink" style="background:#fff">Try again</button></div>`;
+    return `${brandBar()}<div class="px-6 pt-16 text-center"><h1 class="font-display font-700 text-2xl">Still loading</h1><p class="text-mute text-sm mt-2">The names have not come through yet. Nothing was deleted.</p><button type="button" onclick="boot()" class="mt-6 w-full rounded-2xl py-4 font-display font-700 text-ink" style="background:#fff">Tap to try again</button></div>`;
   }
   const people=state.people||[];
   const picked=people.find(p=>p.userId===_loginId) || people[0];
@@ -1554,44 +1586,132 @@ function viewLogin(){
     <h1 class="font-display font-700 text-3xl mt-1">Who's training?</h1>
     <div class="mt-4 space-y-2">${people.map(p=>`<button data-act="loginPick" data-val="${esc(p.userId)}" class="w-full text-left rounded-2xl px-4 py-3 btn-press ${p.userId===_loginId?'bg-white text-ink':'card'}"><div class="font-display font-700 text-lg">${esc(p.name)}</div><div class="text-xs ${p.userId===_loginId?'text-ink/70':'text-mute'}">${p.needsPin?'Choose a 3-digit PIN':'Separate logs and maxes'}</div></button>`).join('')}</div>
     <div class="text-[11px] font-bold tracking-widest text-mute mt-5">${needs?'CHOOSE A 3-DIGIT PIN':'3-DIGIT PIN'}</div>
-    <div class="flex gap-2 mt-2">${[0,1,2].map(i=>`<div class="w-14 h-14 rounded-2xl border flex items-center justify-center text-2xl ${_loginPin.length>i?'edge-ring border-edge':'border-line bg-panel2'}">${_loginPin.length>i?'•':''}</div>`).join('')}</div>
-    ${ _loginErr ? `<p class="text-sm text-red-300 mt-2">${esc(_loginErr)}</p>` : '' }
-    <div class="grid grid-cols-3 gap-2 mt-4">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k=>k===''?'<div></div>':`<button onclick="loginKey('${k}')" class="h-12 rounded-2xl chip font-display font-600 text-xl btn-press">${k}</button>`).join('')}</div>
-    <button onclick="submitLogin()" class="mt-4 w-full rounded-2xl py-4 font-display font-700 text-ink" style="background:#fff">${needs?'SET PIN':'GO'}</button>
+    <div id="pinDots" class="flex gap-2 mt-2">${[0,1,2].map(i=>`<div id="pinDot${i}" class="w-14 h-14 rounded-2xl border flex items-center justify-center text-2xl ${_loginPin.length>i?'edge-ring border-edge':'border-line bg-panel2'}">${_loginPin.length>i?'•':''}</div>`).join('')}</div>
+    <p id="loginErr" class="text-sm text-red-300 mt-2" ${_loginErr?'':'style="display:none"'}>${esc(_loginErr)}</p>
+    <div class="grid grid-cols-3 gap-2 mt-4">${[1,2,3,4,5,6,7,8,9,'',0,'⌫'].map(k=>k===''?'<div></div>':`<button type="button" onclick="loginKey('${k}')" class="h-12 rounded-2xl chip font-display font-600 text-xl btn-press">${k}</button>`).join('')}</div>
+    <button type="button" id="loginGo" onclick="submitLogin()" class="mt-4 w-full rounded-2xl py-4 font-display font-700 text-ink" style="background:#fff" ${_loginBusy?'disabled':''}>${_loginBusy?'Signing in…':(needs?'SET PIN':'GO')}</button>
   </div>`;
 }
-function pickLogin(id){ _loginId=id; _loginPin=''; _loginErr=''; render(); }
+function pickLogin(id){ if(_loginBusy) return; _loginId=id; _loginPin=''; _loginErr=''; render(); }
+let _loginGen=0, _loginBusy=false;
+function beginLoginAttempt(){
+  if(_loginBusy) return 0;
+  _loginBusy=true;
+  return ++_loginGen;
+}
+function invalidateLoginAttempts(){ _loginGen++; }
+function failLoginAttempt(gen, data){
+  if(gen!==_loginGen) return 'stale';
+  _loginBusy=false;
+  if(authFailureSignsOut(data)){
+    _loginPin='';
+    state.user=null;
+    state.pin='';
+    _loginErr=(data&&data.error)||'Wrong PIN';
+  } else {
+    _loginErr=friendlyError(data)||'Still loading. Tap GO to try again.';
+  }
+  paintLogin();
+  return 'failed';
+}
+function paintLogin(){
+  if(typeof document==='undefined') return;
+  for(let i=0;i<3;i++){
+    const dot=document.getElementById('pinDot'+i);
+    if(!dot) return;
+    const on=_loginPin.length>i;
+    dot.className='w-14 h-14 rounded-2xl border flex items-center justify-center text-2xl '+(on?'edge-ring border-edge':'border-line bg-panel2');
+    dot.textContent=on?'•':'';
+  }
+  const err=document.getElementById('loginErr');
+  if(err){ err.style.display=_loginErr?'':'none'; err.textContent=_loginErr||''; }
+  const go=document.getElementById('loginGo');
+  if(go){
+    go.disabled=!!_loginBusy;
+    const person=(state.people||[]).find(p=>p.userId===_loginId);
+    go.textContent=_loginBusy?'Signing in…':(person&&person.needsPin?'SET PIN':'GO');
+  }
+}
 function loginKey(k){
+  if(_loginBusy) return;
   if(k==='⌫') _loginPin=_loginPin.slice(0,-1);
   else if(_loginPin.length<3) _loginPin+=k;
   _loginErr='';
+  if(!document.getElementById('pinDot0')){ render(); return; }
+  paintLogin();
   if(_loginPin.length===3) submitLogin();
-  else render();
 }
 async function submitLogin(){
+  const gen=beginLoginAttempt();
+  if(!gen) return;
   const person=(state.people||[]).find(p=>p.userId===_loginId);
-  if(!person || _loginPin.length!==3){ _loginErr='Enter all 3 digits.'; render(); return; }
-  state.loading=true; render();
+  if(!person || _loginPin.length!==3){
+    _loginBusy=false;
+    _loginErr='Enter all 3 digits.';
+    paintLogin();
+    return;
+  }
+  paintLogin();
+  const pin=_loginPin;
   try{
     if(person.needsPin){
-      const set=await apiPost('setInitialPin', { userId:person.userId, newPin:_loginPin });
-      if(!set || set.ok===false){ _loginErr=(set&&set.error)||'Could not set that PIN'; state.loading=false; render(); return; }
+      const set=await apiPostRetry('setInitialPin', { userId:person.userId, newPin:pin });
+      if(gen!==_loginGen) return;
+      if(!set || set.ok===false){ failLoginAttempt(gen, set||{offline:true, error:'Still loading. Tap GO to try again.'}); return; }
       person.needsPin=false;
     }
-    state.pin=_loginPin;
-    const data=await apiPost('getData', { today:todayISO(), userId:person.userId, pin:_loginPin });
-    state.loading=false;
-    if(!data || data.ok===false){
-      state.loading=false; state.user=null; state.pin='';
-      _loginErr = authFailureSignsOut(data) ? ((data&&data.error)||'Wrong PIN') : friendlyError(data);
-      _loginPin=''; render(); return;
+    let data=await apiPostRetry('checkPin', { userId:person.userId, pin:pin });
+    if(gen!==_loginGen) return;
+    if(data && data.error && String(data.error).indexOf('Unknown action')>=0){
+      data=await apiPostRetry('getData', { today:todayISO(), userId:person.userId, pin:pin });
+      if(gen!==_loginGen) return;
+      if(data && data.ok){ if(gen!==_loginGen) return; _loginGen++; _loginBusy=false; _loginErr=''; _loginPin=''; enterSession(data); return; }
     }
-    _loginErr=''; _loginPin='';
-    enterSession(data);
+    if(!data || data.ok===false){ failLoginAttempt(gen, data); return; }
+    if(gen!==_loginGen) return;
+    _loginGen++;
+    _loginBusy=false;
+    _loginErr='';
+    _loginPin='';
+    openHomeFromCache(data.user, pin);
   }catch(e){
-    state.loading=false; state.user=null; state.pin='';
-    _loginErr='Could not reach the Sheet.'; render();
+    failLoginAttempt(gen, { offline:true, error:'Still loading. Tap GO to try again.' });
   }
+}
+function openHomeFromCache(user, pin){
+  applyServerUser({ user:user });
+  if(!state.user) state.user=user;
+  state.pin=pin;
+  cacheLoad();
+  loadUnsynced();
+  (state.unsyncedIds||[]).forEach(id=>saveQueue.add(id));
+  if(saveQueue.size) flushSaves();
+  saveSession();
+  state.view='home';
+  state.loading=false;
+  state.historyLoading=!state.cloudLoaded;
+  state.loadFailed=false;
+  render();
+  loadHistoryInBackground();
+}
+async function loadHistoryInBackground(){
+  const data=await apiPostRetry('getData', { today:todayISO() });
+  if(!state.user) return;
+  state.historyLoading=false;
+  if(!data || !data.ok){
+    if(authFailureSignsOut(data)) return;
+    state.online=false;
+    state.syncNote='Still loading your history. Tap to try again.';
+    if(state.view==='home') render();
+    return;
+  }
+  applyServerUser(data);
+  applyCloud(data);
+  saveSession();
+  state.online=true;
+  state.syncNote='';
+  if(data.backupDue) apiPost('runBackup').catch(()=>{});
+  if(state.view==='home' || state.view==='history' || state.view==='progress' || state.view==='days' || state.view==='shared') render();
 }
 function viewShared(){
   const list=state.shared||[];
