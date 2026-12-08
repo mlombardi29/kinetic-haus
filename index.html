@@ -547,6 +547,7 @@ function dayBest_(name, excludeId){
   const source=state.historyLoaded ? state.workouts : extraWorkouts(excludeId);
   const prior=source
     .filter(w=>w.status==='completed' && w.workoutId!==excludeId && (w.name||'').trim().toLowerCase()===k)
+    .filter(w=>!(state.maxesFrom && w.date && w.date<state.maxesFrom))
     .sort((a,b)=>(b.date||'').localeCompare(a.date||''));
   prior.forEach(w=>{
     out.count++;

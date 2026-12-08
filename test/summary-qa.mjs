@@ -82,6 +82,17 @@ backend.post('saveDay', { userId:'michael', pin:'111', day:{
   name:'Push',
   exercises:[{ name:'Bench Press', sets:2, order:0, equipment:'Barbell' }]
 }});
+backend.post('saveSettings', { userId:'michael', pin:'111', settings:{ bodyWeight:100 } });
+backend.post('saveDay', { userId:'michael', pin:'111', day:{
+  name:'Core',
+  exercises:[{ name:'Push-Ups', sets:1, order:0, equipment:'' }]
+}});
+backend.post('saveWorkout', { userId:'michael', pin:'111', workout:{
+  workoutId:'core1', date:'2026-12-03', name:'Core', status:'completed', updatedAt:6, notes:'',
+  exercises:[{ name:'Push-Ups', equipment:'', order:0, notes:'', sets:[
+    { setNumber:1, weight:'', reps:8, completed:true, unit:'lbs' }
+  ]}]
+}});
 backend.post('saveWorkout', { userId:'michael', pin:'111', workout:{
   workoutId:'bench1', date:'2026-12-01', name:'Bench Press', status:'completed', updatedAt:5, notes:'',
   exercises:[{ name:'Bench Press', equipment:'Barbell', order:0, notes:'', sets:[
@@ -256,6 +267,27 @@ try {
   await shot('kh-sum-history-after.png');
   const still = await evalJs(`state.user && state.user.name`);
   notes.push(['still signed in as', still]);
+  const dataBeforeBar = counts.getData||0;
+  await evalJs(`go('home')`);
+  await waitFor('Core', 4000);
+  await evalJs(`document.querySelector('[data-val="Core"]').click()`);
+  await waitFor('FOCUS', 4000);
+  await evalJs(`([...document.querySelectorAll('button')].find(b=>(b.innerText||'').includes('GO'))||{}).click()`);
+  await evalJs(`toggleCollapse(0)`);
+  await evalJs(`(() => {
+    const box=document.querySelector('[data-row="0-0"]');
+    const input=box.querySelector('input');
+    input.value='4';
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    box.querySelector('button').click();
+  })()`);
+  await waitFor('VS BEST DAY', 3000);
+  const bar = await evalJs(`(document.getElementById('dayCmp')||{}).innerText||''`);
+  notes.push(['best day bar', bar.replace(/\\s+/g,' ')]);
+  if (!String(bar).includes('256') || !String(bar).includes('512')) throw new Error('bar was not the bodyweight work: '+bar);
+  notes.push(['getData calls while showing the bodyweight bar', counts.getData||0, 'unchanged', (counts.getData||0)===dataBeforeBar]);
+  if ((counts.getData||0)!==dataBeforeBar) throw new Error('the best-day bar downloaded history');
+  await shot('kh-sum-bestday.png');
 } catch (e) {
   notes.push(['ERROR', e.message]);
   try { await shot('kh-sum-fail.png'); } catch (e2) {}

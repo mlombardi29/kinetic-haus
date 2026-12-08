@@ -9,7 +9,17 @@
  *   Settings      key/value leftovers (unit, last backup date, …)
  *   People        one row per person (name, PIN, welcome, maxes-from)
  *   Shared        the shared-day pool (structure only, never logs or maxes)
+ *   Bests         one row per person per exercise, and per person per day name.
+ *                 The stored number is the one that screen shows: iron weight,
+ *                 bodyweight reps, timed seconds, and the best-day total in the
+ *                 same work unit as the bar. Date and source workout sit beside it.
+ *   Recent        last few workouts, in-progress workouts, and which days this
+ *                 week already count. Not maxes.
  *   LogsBackup_*  a full copy of Logs, refreshed about once a week
+ *
+ * After you deploy this file, run backfillBests once from the Apps Script
+ * editor (Run → backfillBests). It is safe to run again. It only fills Bests
+ * and Recent. It does not delete a workout.
  *
  * Logs columns added at the END (old cells are not shifted):
  *   userId, equipment, revision
@@ -34,6 +44,8 @@ const SHEET_DAYS = 'Days';
 const SHEET_SETTINGS = 'Settings';
 const SHEET_PEOPLE = 'People';
 const SHEET_SHARED = 'Shared';
+const SHEET_BESTS = 'Bests';
+const SHEET_RECENT = 'Recent';
 
 const LOG_HEADERS = ['workoutId','date','workoutName','status','exercise','exerciseOrder',
   'setNumber','weight','reps','unit','completed','exerciseNotes','workoutNotes','updatedAt','collapsed',
@@ -42,6 +54,8 @@ const DAY_HEADERS = ['dayName','exercise','defaultSets','order','userId','equipm
 const SET_HEADERS = ['key','value'];
 const PEOPLE_HEADERS = ['userId','name','pin','welcome','maxesFrom','isOwner','unit','bodyWeight','typePrefs'];
 const SHARED_HEADERS = ['shareId','ownerUserId','ownerName','title','exercise','equipment','defaultSets','targetReps','order','sharedAt','repRange','details','audience'];
+const BEST_HEADERS = ['userId','kind','key','name','equipment','type','metric','weight','reps','seconds','work','date','workoutId','detail'];
+const RECENT_HEADERS = ['userId','recent','inProgress','weekDays','knownIds'];
 
 const STARTER_DAYS = [
   ['Legs & Functional Core', ['Squats:4','Romanian Deadlifts:3','Lunges:3','Leg Raises:3','Leg Presses:4','Mountain Climbers:3','Side Planks:3']],
@@ -94,6 +108,7 @@ function dispatch_(body){
     case 'saveSettings':   return saveSettings_L(body.settings, actor);
     case 'checkPin':       return actor ? { ok:true, user:userPublic_(actor) } : { ok:false, error:'Sign in required' };
     case 'getSummary':     return actor ? getSummary_L(actor, body.today||'') : getSummary_L(null, body.today||'');
+    case 'backfillBests':  return (!actor || isOwner_(actor)) ? backfillBests_L() : { ok:false, error:'Only the owner can rebuild records' };
     case 'runBackup':      return runBackup_L();
     case 'getData':        return getData_L(actor, body.today||'');
     case 'getHouse':       return actor ? getHouse_L(actor, body.today||'') : { ok:false, error:'Sign in required' };
@@ -123,6 +138,11 @@ function checkPin(userId, pin){
 }
 function getSummary(userId, pin, today){
   return withLock(function(){ return dispatch_({ action:'getSummary', userId:userId, pin:pin, today:today||'' }); });
+}
+/* Run once from the Apps Script editor after deploying this file.
+   Safe to run again. Fills Bests and Recent from Logs. Does not delete workouts. */
+function backfillBests(){
+  return withLock(backfillBests_L);
 }
 function listUsers(){ return withLock(listUsers_L); }
 function saveWorkout(w, userId, pin){ return withUser_(userId, pin, function(actor){ return saveWorkout_L(w, actor); }); }
@@ -314,6 +334,7 @@ function resetMaxes_L(actor, body){
   if (!u) return { ok:false, error:'Unknown person' };
   u.maxesFrom = (raw==='' || raw==='clear') ? '' : raw;
   savePeople_(people);
+  rebuildUser_(actor);
   bumpSummary_();
   return { ok:true, maxesFrom:u.maxesFrom };
 }
@@ -403,111 +424,523 @@ function better_(a, b){
 function setLite_(s, date){
   return { weight:s.weight, reps:s.reps, date:date||'' };
 }
-function buildSummary_(actor, today){
-  const ss = getSS();
-  const people = ensureMichael_() || sheetRows(ss, SHEET_PEOPLE, PEOPLE_HEADERS);
-  const logs = sheetRows(ss, SHEET_LOGS, LOG_HEADERS);
-  const mine = logs.filter(function(r){ return sameOwner_(r.userId, actor); });
-  const days = readDayMap_(sheetRows(ss, SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); }));
-  const map = loadSettingsMap_();
+var KH_BEST_WRITES = null;
+function noteBestWrite_(){
+  if (typeof KH_BEST_WRITES !== 'undefined' && KH_BEST_WRITES != null && KH_BEST_WRITES.push) KH_BEST_WRITES.push(1);
+}
+function num_(v){ const n = parseFloat(v); return isNaN(n) ? 0 : n; }
+function completed_(s){ return !!(s && (s.completed===true || String(s.completed).toUpperCase()==='TRUE')); }
+function parseJson_(v){ try { return JSON.parse(v||''); } catch (e) { return null; } }
+function recordsActor_(actor){
+  if (!actor || isMichaelId_(actor.userId)) return { userId:'michael', name: (actor && actor.name) || 'Michael', maxesFrom: actor ? actor.maxesFrom : '' };
+  return actor;
+}
+const BW_DEFAULT_ = 180;
+const SEC_PER_REP_ = 4;
+const BW_FACTORS_ = [
+  [/muscle-?up/, 1.15],
+  [/weighted (pull|chin)/, 1.00],
+  [/pull-?up|chin-?up/, 1.00],
+  [/\bdips?\b|dragon flag/, 1.00],
+  [/pistol|sissy squat|nordic/, 0.85],
+  [/knee push-?up|incline push-?up/, 0.50],
+  [/diamond push-?up|decline push-?up|plyometric push-?up|wide push-?up/, 0.70],
+  [/push-?up/, 0.64],
+  [/burpee|devil press|man maker/, 0.75],
+  [/inverted row|bear crawl/, 0.60],
+  [/lunge|step-?up|split squat|box step/, 0.65],
+  [/squat|wall sit|good morning/, 0.65],
+  [/box jump|jump squat|skater|jumping jack|high knee|mountain climb|jump rope|ab wheel/, 0.45],
+  [/glute bridge|hip thrust|back extension|superman/, 0.45],
+  [/leg raise|knee raise|v-?up|toe touch|flutter|hanging/, 0.40],
+  [/sit-?up|crunch|russian twist|bicycle|hollow|sit-up throw/, 0.35],
+  [/plank|dead bug|bird dog|side plank/, 0.30],
+  [/stretch|pose|foam roll|cat-cow|downward dog|thread the needle/, 0.10]
+];
+function bwFactor_(name){
+  const n = String(name||'').toLowerCase();
+  for (let i=0;i<BW_FACTORS_.length;i++){ if (BW_FACTORS_[i][0].test(n)) return BW_FACTORS_[i][1]; }
+  return 0.50;
+}
+function exerciseType_(name){
+  const n = String(name||'').toLowerCase();
+  if (/\b(barbell|dumbbell|cable|machine|smith|ez-?bar|kettlebell|trap bar|goblet|plate|weighted|landmine)\b/.test(n)) return 'weighted';
+  if (/(plank|wall sit|hollow|dead hang|\bhang\b|mountain climb|high knee|battle rope|jump rope|bear crawl|farmer|superman|jumping jack|wall ball|sprint|running|\brun\b|jog|cycl|\bbike\b|erg|elliptical|stair|swim|incline walk|skater|flutter)/.test(n)) return 'timed';
+  if (/(push-?up|pull-?up|chin-?up|\bdips?\b|sit-?up|crunch|leg raise|russian twist|lunge|burpee|v-?up|toe touch|bird dog|dead bug|glute bridge|pistol|sissy|air squat|step-?up|knee raise)/.test(n)) return 'bodyweight';
+  return 'weighted';
+}
+function prefsOf_(raw){
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  return parseJson_(raw) || {};
+}
+function effectiveType_(e, prefs){
+  if (!e) return 'weighted';
+  if (e.type) return e.type;
+  const pref = prefs && prefs[String(e.name||'').toLowerCase()];
+  return pref || exerciseType_(e.name);
+}
+function bodyWeightOf_(actor, people, map){
   const settings = settingsFor_(actor, people, map);
-  const workouts = workoutsFromRows_(mine);
-  const exercises = {};
-  const dayMap = {};
-  const knownIds = [];
-  const maxesFrom = actor ? String((findPerson_(people, actor.userId)||actor).maxesFrom||'') : String(map.maxesFrom||'');
-  workouts.forEach(function(w){
-    if (!w || w.status !== 'completed') return;
-    knownIds.push(w.workoutId);
-    if (maxesFrom && w.date && w.date < maxesFrom) return;
-    const dk = String(w.name||'').trim().toLowerCase();
-    if (dk){
-      if (!dayMap[dk]) dayMap[dk] = { work:0, reps:0, hold:0, sets:0, volume:0, date:'', count:0, lastWork:0, lastDate:'' };
-      const slot = dayMap[dk];
-      slot.count++;
-      let work=0, reps=0, hold=0, sets=0, volume=0;
-      (w.exercises||[]).forEach(function(e){
-        (e.sets||[]).forEach(function(s){
-          if (!(s.completed===true || String(s.completed).toUpperCase()==='TRUE')) return;
-          const wt=Number(s.weight)||0, rp=Number(s.reps)||0;
-          sets++; volume += wt*rp; work += wt*rp; reps += rp;
-        });
-      });
-      if (work > slot.work){ slot.work = work; slot.date = w.date||''; }
-      slot.reps = Math.max(slot.reps, reps);
-      slot.hold = Math.max(slot.hold, hold);
-      slot.sets = Math.max(slot.sets, sets);
-      slot.volume = Math.max(slot.volume, volume);
-      if (!slot.lastDate || String(w.date||'') >= String(slot.lastDate)){ slot.lastWork = work; slot.lastDate = w.date||''; }
-    }
-    (w.exercises||[]).forEach(function(e){
-      const done = (e.sets||[]).filter(function(s){
-        return (s.completed===true || String(s.completed).toUpperCase()==='TRUE') && ((Number(s.reps)||0)>0 || (Number(s.weight)||0)>0);
-      });
-      if (!done.length) return;
-      const key = String(e.name||'').toLowerCase()+'|'+equipKey_(resolvedEquip_(e.name, e.equipment));
-      if (!exercises[key]) exercises[key] = {
-        name:e.name, equipment:e.equipment||'',
-        everyday:null, allOut:null, bestW:null, atWeight:{},
-        hasMulti:false, singles:[], sessions:0, sessionReps:0, sessionWork:0, work:0, hold:0,
-        last:null
-      };
-      const bucket = exercises[key];
-      const marks = done.map(function(s){ return setLite_(s, w.date); });
-      bucket.sessions++;
-      let sr=0, sw=0;
-      marks.forEach(function(s){
-        const wt=Number(s.weight)||0, rp=Number(s.reps)||0;
-        sr += rp; sw += wt*rp; bucket.work += wt*rp;
-        if (rp > bucket.hold) bucket.hold = rp;
-        if (!bucket.bestW || wt>Number(bucket.bestW.weight) || (wt===Number(bucket.bestW.weight) && rp>Number(bucket.bestW.reps))) bucket.bestW = s;
-        const wk = String(wt);
-        if (!bucket.atWeight[wk] || rp > Number(bucket.atWeight[wk].reps)) bucket.atWeight[wk] = s;
-      });
-      if (sr > bucket.sessionReps) bucket.sessionReps = sr;
-      if (sw > bucket.sessionWork) bucket.sessionWork = sw;
-      if (!bucket.last || String(w.date||'') >= String(bucket.last.date||'')){
-        let best = marks[0];
-        marks.forEach(function(s){ if ((Number(s.weight)||0) > (Number(best.weight)||0)) best = s; });
-        bucket.last = best;
-      }
-      if (marks.length >= 2){
-        bucket.hasMulti = true;
-        marks.forEach(function(s){ bucket.everyday = better_(bucket.everyday, s); });
-      } else {
-        bucket.singles.push(marks);
-        marks.forEach(function(s){ bucket.allOut = better_(bucket.allOut, s); });
-      }
+  const n = num_(settings && settings.bodyWeight);
+  return n>0 ? n : BW_DEFAULT_;
+}
+function setWork_(name, type, s, bw){
+  const wt = num_(s.weight), rp = num_(s.reps);
+  if (type==='weighted') return wt*rp;
+  const base = (bw>0?bw:BW_DEFAULT_)*bwFactor_(name);
+  if (type==='timed') return base*rp/SEC_PER_REP_;
+  return (base+wt)*rp;
+}
+function dayScore_(w, bw, prefs){
+  let work=0, reps=0, hold=0, sets=0, volume=0;
+  (w.exercises||[]).forEach(function(e){
+    const t = effectiveType_(e, prefs);
+    (e.sets||[]).forEach(function(s){
+      if (!completed_(s)) return;
+      sets++;
+      volume += num_(s.weight)*num_(s.reps);
+      work += setWork_(e.name, t, s, bw);
+      if (t==='timed') hold += num_(s.reps);
+      else reps += num_(s.reps);
     });
   });
-  Object.keys(exercises).forEach(function(key){
-    const b = exercises[key];
-    if (!b.hasMulti && b.singles.length){
-      b.singles.forEach(function(marks){ marks.forEach(function(s){ b.everyday = better_(b.everyday, s); }); });
-      b.fromSingles = true;
-    } else b.fromSingles = false;
-    delete b.singles;
+  return { work:work, reps:reps, hold:hold, sets:sets, volume:volume };
+}
+function blankEx_(){
+  return {
+    kind:'exercise', key:'', name:'', equipment:'', type:'weighted',
+    metric:0, weight:0, reps:0, seconds:0, work:0, date:'', workoutId:'',
+    everyday:null, allOut:null, bestW:null, atWeight:{}, hasMulti:false, fromSingles:false,
+    sessionReps:0, sessionWork:0, hold:0, sessions:0, totalWork:0
+  };
+}
+function blankDay_(){
+  return {
+    kind:'day', key:'', name:'', equipment:'', type:'day',
+    metric:0, weight:0, reps:0, seconds:0, work:0, date:'', workoutId:'',
+    dayReps:0, dayHold:0, daySets:0, dayVolume:0, dayCount:0, lastWork:0, lastDate:''
+  };
+}
+function applyExercise_(st, e, date, workoutId, bw, prefs){
+  const type = effectiveType_(e, prefs);
+  const done = (e.sets||[]).filter(function(s){
+    return completed_(s) && (num_(s.reps)>0 || num_(s.weight)>0);
   });
-  const completed = workouts.filter(function(w){ return w.status==='completed'; })
+  if (!done.length) return;
+  st.type = type;
+  st.name = e.name||'';
+  st.equipment = e.equipment||'';
+  const marks = done.map(function(s){
+    return { weight:num_(s.weight), reps:num_(s.reps), date:date||'', workoutId:workoutId||'' };
+  });
+  st.sessions = (st.sessions||0)+1;
+  let sr=0, sw=0;
+  marks.forEach(function(s){
+    const piece = setWork_(e.name, type, s, bw);
+    sw += piece;
+    st.totalWork = (st.totalWork||0)+piece;
+    if (type==='timed'){ if (s.reps>st.hold) st.hold=s.reps; }
+    else { sr += s.reps; if (s.reps>st.hold) st.hold=s.reps; }
+    if (!st.bestW || s.weight>num_(st.bestW.weight) || (s.weight===num_(st.bestW.weight) && s.reps>num_(st.bestW.reps))) st.bestW = s;
+    const wk = String(s.weight);
+    if (!st.atWeight[wk] || s.reps>num_(st.atWeight[wk].reps)) st.atWeight[wk] = s;
+  });
+  if (sr>st.sessionReps) st.sessionReps = sr;
+  if (sw>st.sessionWork) st.sessionWork = sw;
+  if (marks.length>=2){
+    if (!st.hasMulti) st.everyday = null;
+    st.hasMulti = true;
+    marks.forEach(function(s){ st.everyday = better_(st.everyday, s); });
+  } else {
+    marks.forEach(function(s){ st.allOut = better_(st.allOut, s); });
+    if (!st.hasMulti) marks.forEach(function(s){ st.everyday = better_(st.everyday, s); });
+  }
+  st.fromSingles = !st.hasMulti && !!st.everyday;
+  if (type==='timed'){
+    st.seconds = st.hold; st.metric = st.seconds; st.reps = st.seconds; st.weight = 0;
+  } else if (type==='bodyweight'){
+    st.reps = st.everyday ? num_(st.everyday.reps) : 0;
+    st.metric = st.reps;
+    st.weight = st.everyday ? num_(st.everyday.weight) : 0;
+    st.seconds = 0;
+  } else {
+    st.weight = st.everyday ? num_(st.everyday.weight) : 0;
+    st.reps = st.everyday ? num_(st.everyday.reps) : 0;
+    st.metric = st.weight;
+    st.seconds = 0;
+  }
+  if (st.everyday){ st.date = st.everyday.date||''; st.workoutId = st.everyday.workoutId||''; }
+}
+function applyDay_(st, w, bw, prefs){
+  const sc = dayScore_(w, bw, prefs);
+  st.name = w.name||'';
+  st.dayCount = (st.dayCount||0)+1;
+  if (sc.work>st.work){ st.work=sc.work; st.metric=sc.work; st.date=w.date||''; st.workoutId=w.workoutId||''; }
+  if (sc.reps>st.dayReps) st.dayReps = sc.reps;
+  if (sc.hold>st.dayHold) st.dayHold = sc.hold;
+  if (sc.sets>st.daySets) st.daySets = sc.sets;
+  if (sc.volume>st.dayVolume) st.dayVolume = sc.volume;
+  if (!st.lastDate || String(w.date||'')>=String(st.lastDate)){ st.lastWork=sc.work; st.lastDate=w.date||''; }
+}
+function exKey_(e){
+  return String(e.name||'').toLowerCase()+'|'+equipKey_(resolvedEquip_(e.name, e.equipment));
+}
+function scoreUser_(workouts, bw, prefs, maxesFrom){
+  const exercises = {}, days = {}, knownIds = [], week = {};
+  const list = (workouts||[]).slice().sort(function(a,b){
+    return String(a.date||'').localeCompare(String(b.date||'')) || (a.updatedAt||0)-(b.updatedAt||0);
+  });
+  list.forEach(function(w){
+    if (!w) return;
+    const any = (w.exercises||[]).some(function(e){ return (e.sets||[]).some(completed_); });
+    if (any && w.date){
+      if (!week[w.date]) week[w.date] = [];
+      if (week[w.date].indexOf(w.workoutId)<0) week[w.date].push(w.workoutId);
+    }
+    if (w.status!=='completed') return;
+    knownIds.push(w.workoutId);
+    if (maxesFrom && w.date && w.date<maxesFrom) return;
+    const dk = String(w.name||'').trim().toLowerCase();
+    if (dk){
+      if (!days[dk]){ days[dk] = blankDay_(); days[dk].key = dk; }
+      applyDay_(days[dk], w, bw, prefs);
+    }
+    (w.exercises||[]).forEach(function(e){
+      const key = exKey_(e);
+      if (!exercises[key]){ exercises[key] = blankEx_(); exercises[key].key = key; }
+      applyExercise_(exercises[key], e, w.date, w.workoutId, bw, prefs);
+    });
+  });
+  return { exercises:exercises, days:days, knownIds:knownIds, week:week };
+}
+function exSig_(st){
+  return JSON.stringify({
+    everyday:st.everyday, allOut:st.allOut, bestW:st.bestW, atWeight:st.atWeight,
+    hasMulti:!!st.hasMulti, fromSingles:!!st.fromSingles,
+    sessionReps:st.sessionReps, sessionWork:st.sessionWork, hold:st.hold,
+    metric:st.metric, weight:st.weight, reps:st.reps, seconds:st.seconds,
+    date:st.date, workoutId:st.workoutId
+  });
+}
+function daySig_(st){
+  return JSON.stringify({
+    work:st.work, reps:st.dayReps, hold:st.dayHold, sets:st.daySets, volume:st.dayVolume,
+    date:st.date, workoutId:st.workoutId
+  });
+}
+function cites_(st, id){
+  if (!st || !id) return false;
+  if (st.workoutId===id) return true;
+  if (st.everyday && st.everyday.workoutId===id) return true;
+  if (st.allOut && st.allOut.workoutId===id) return true;
+  if (st.bestW && st.bestW.workoutId===id) return true;
+  const at = st.atWeight||{};
+  const keys = Object.keys(at);
+  for (let i=0;i<keys.length;i++){ if (at[keys[i]] && at[keys[i]].workoutId===id) return true; }
+  return false;
+}
+function stateToRow_(uid, st){
+  const detail = st.kind==='day' ? {
+    reps:st.dayReps||0, hold:st.dayHold||0, sets:st.daySets||0, volume:st.dayVolume||0,
+    count:st.dayCount||0, lastWork:st.lastWork||0, lastDate:st.lastDate||''
+  } : st.kind==='meta' ? { ready:true } : {
+    everyday:st.everyday||null, allOut:st.allOut||null, bestW:st.bestW||null, atWeight:st.atWeight||{},
+    hasMulti:!!st.hasMulti, fromSingles:!!st.fromSingles,
+    sessionReps:st.sessionReps||0, sessionWork:st.sessionWork||0, hold:st.hold||0,
+    sessions:st.sessions||0, totalWork:st.totalWork||0
+  };
+  return [uid, st.kind, st.key, st.name||'', st.equipment||'', st.type||'',
+    st.metric||0, st.weight||0, st.reps||0, st.seconds||0, st.work||0,
+    st.date||'', st.workoutId||'', JSON.stringify(detail)];
+}
+function rowToState_(r){
+  const d = parseJson_(r.detail) || {};
+  if (r.kind==='day'){
+    return {
+      kind:'day', key:r.key, name:r.name||'', equipment:'', type:'day',
+      metric:num_(r.metric), weight:0, reps:0, seconds:0, work:num_(r.work),
+      date:r.date||'', workoutId:r.workoutId||'',
+      dayReps:num_(d.reps), dayHold:num_(d.hold), daySets:num_(d.sets), dayVolume:num_(d.volume),
+      dayCount:num_(d.count), lastWork:num_(d.lastWork), lastDate:d.lastDate||''
+    };
+  }
+  if (r.kind==='meta') return { kind:'meta', key:'ready', name:'', ready:true };
+  return {
+    kind:'exercise', key:r.key, name:r.name||'', equipment:r.equipment||'', type:r.type||'',
+    metric:num_(r.metric), weight:num_(r.weight), reps:num_(r.reps), seconds:num_(r.seconds),
+    work:num_(r.work), date:r.date||'', workoutId:r.workoutId||'',
+    everyday:d.everyday||null, allOut:d.allOut||null, bestW:d.bestW||null, atWeight:d.atWeight||{},
+    hasMulti:!!d.hasMulti, fromSingles:!!d.fromSingles,
+    sessionReps:num_(d.sessionReps), sessionWork:num_(d.sessionWork), hold:num_(d.hold),
+    sessions:num_(d.sessions), totalWork:num_(d.totalWork)
+  };
+}
+function readBests_(){ return sheetRows(getSS(), SHEET_BESTS, BEST_HEADERS); }
+function readRecent_(){ return sheetRows(getSS(), SHEET_RECENT, RECENT_HEADERS); }
+function writeUserBests_(uid, states){
+  const all = readBests_();
+  const kept = all.filter(function(r){ return canonUser_(r.userId)!==uid; }).map(function(r){
+    return stateToRow_(canonUser_(r.userId), rowToState_(r));
+  });
+  const mine = states.map(function(st){ return stateToRow_(uid, st); });
+  rewriteBody_(getSheet(getSS(), SHEET_BESTS, BEST_HEADERS), BEST_HEADERS, kept.concat(mine));
+  noteBestWrite_();
+}
+function writeRecentRow_(uid, rec){
+  const all = readRecent_();
+  const kept = all.filter(function(r){ return canonUser_(r.userId)!==uid; }).map(function(r){
+    return [canonUser_(r.userId), r.recent||'[]', r.inProgress||'[]', r.weekDays||'{}', r.knownIds||'[]'];
+  });
+  kept.push([uid, JSON.stringify(rec.recent||[]), JSON.stringify(rec.inProgress||[]), JSON.stringify(rec.week||{}), JSON.stringify(rec.knownIds||[])]);
+  rewriteBody_(getSheet(getSS(), SHEET_RECENT, RECENT_HEADERS), RECENT_HEADERS, kept);
+}
+function userContext_(actor){
+  const who = recordsActor_(actor);
+  const people = ensureMichael_() || sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const person = findPerson_(people, who.userId) || who;
+  const map = loadSettingsMap_();
+  const settings = settingsFor_(person, people, map);
+  return {
+    who: person,
+    people: people,
+    map: map,
+    bw: bodyWeightOf_(person, people, map),
+    prefs: prefsOf_(settings.typePrefs),
+    maxesFrom: String(person.maxesFrom||'')
+  };
+}
+function userWorkouts_(actor){
+  const logs = sheetRows(getSS(), SHEET_LOGS, LOG_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); });
+  return workoutsFromRows_(logs);
+}
+function publicWorkout_(w){
+  return {
+    workoutId:w.workoutId, date:w.date||'', name:w.name||'', status:w.status||'',
+    notes:w.notes||'', updatedAt:w.updatedAt||0,
+    exercises:(w.exercises||[]).map(function(e){
+      return {
+        name:e.name||'', order:e.order||0, notes:e.notes||'', equipment:e.equipment||'',
+        type:e.type||'', collapsed:!!e.collapsed,
+        sets:(e.sets||[]).map(function(s){
+          return { setNumber:s.setNumber, weight:s.weight, reps:s.reps, unit:s.unit||'lbs', completed:!!completed_(s) };
+        })
+      };
+    })
+  };
+}
+function statesFromScore_(scored){
+  const states = [{ kind:'meta', key:'ready', name:'', type:'', metric:0, weight:0, reps:0, seconds:0, work:0, date:'', workoutId:'' }];
+  Object.keys(scored.exercises).forEach(function(k){ states.push(scored.exercises[k]); });
+  Object.keys(scored.days).forEach(function(k){ states.push(scored.days[k]); });
+  return states;
+}
+function recentFromWorkouts_(workouts, scored){
+  const completed = (workouts||[]).filter(function(w){ return w.status==='completed'; })
     .sort(function(a,b){ return String(b.date||'').localeCompare(String(a.date||'')) || (b.updatedAt||0)-(a.updatedAt||0); });
-  const recent = completed.slice(0, 3);
-  const inProgress = workouts.filter(function(w){ return w.status==='in_progress'; });
+  const ip = (workouts||[]).filter(function(w){ return w.status==='in_progress'; });
+  return {
+    recent: completed.slice(0,3).map(publicWorkout_),
+    inProgress: ip.map(publicWorkout_),
+    week: scored.week,
+    knownIds: scored.knownIds
+  };
+}
+function rebuildUser_(actor){
+  const ctx = userContext_(actor);
+  const uid = canonUser_(ctx.who.userId);
+  const workouts = userWorkouts_(ctx.who);
+  const scored = scoreUser_(workouts, ctx.bw, ctx.prefs, ctx.maxesFrom);
+  writeUserBests_(uid, statesFromScore_(scored));
+  writeRecentRow_(uid, recentFromWorkouts_(workouts, scored));
+  return scored;
+}
+function userHasMeta_(uid){
+  return readBests_().some(function(r){ return canonUser_(r.userId)===uid && r.kind==='meta'; });
+}
+function syncRecords_(actor, workout){
+  const ctx = userContext_(actor);
+  const uid = canonUser_(ctx.who.userId);
+  if (!workout) return;
+  if (!userHasMeta_(uid)){ rebuildUser_(ctx.who); return; }
+  const mine = readBests_().filter(function(r){ return canonUser_(r.userId)===uid; }).map(rowToState_);
+  const cited = mine.some(function(st){ return st.kind!=='meta' && cites_(st, workout.workoutId); });
+  const priorIds = (readRecent_().filter(function(r){ return canonUser_(r.userId)===uid; })[0]);
+  const known = priorIds ? (parseJson_(priorIds.knownIds)||[]) : [];
+  const seen = known.indexOf(workout.workoutId)>=0;
+  if (cited || (seen && workout.status==='completed')){ rebuildUser_(ctx.who); return; }
+  let dirty = false;
+  if (workout.status==='completed' && !(ctx.maxesFrom && workout.date && workout.date<ctx.maxesFrom)){
+    const dk = String(workout.name||'').trim().toLowerCase();
+    if (dk){
+      let day = null;
+      mine.forEach(function(st){ if (st.kind==='day' && st.key===dk) day = st; });
+      if (!day){ day = blankDay_(); day.key = dk; mine.push(day); }
+      const before = daySig_(day);
+      applyDay_(day, workout, ctx.bw, ctx.prefs);
+      if (daySig_(day)!==before) dirty = true;
+    }
+    (workout.exercises||[]).forEach(function(e){
+      const key = exKey_(e);
+      let ex = null;
+      mine.forEach(function(st){ if (st.kind==='exercise' && st.key===key) ex = st; });
+      if (!ex){ ex = blankEx_(); ex.key = key; mine.push(ex); }
+      const before = exSig_(ex);
+      applyExercise_(ex, e, workout.date, workout.workoutId, ctx.bw, ctx.prefs);
+      if (exSig_(ex)!==before) dirty = true;
+    });
+  }
+  if (dirty) writeUserBests_(uid, mine);
+  updateRecentIncremental_(uid, workout, ctx.maxesFrom);
+}
+function updateRecentIncremental_(uid, workout, maxesFrom){
+  const cur = readRecent_().filter(function(r){ return canonUser_(r.userId)===uid; })[0] || {};
+  const recent = (parseJson_(cur.recent)||[]).filter(function(w){ return w.workoutId!==workout.workoutId; });
+  const ip = (parseJson_(cur.inProgress)||[]).filter(function(w){ return w.workoutId!==workout.workoutId; });
+  const week = parseJson_(cur.weekDays)||{};
+  const known = (parseJson_(cur.knownIds)||[]).filter(function(id){ return id!==workout.workoutId; });
+  Object.keys(week).forEach(function(d){
+    week[d] = (week[d]||[]).filter(function(id){ return id!==workout.workoutId; });
+    if (!week[d].length) delete week[d];
+  });
+  const any = (workout.exercises||[]).some(function(e){ return (e.sets||[]).some(completed_); });
+  if (any && workout.date){
+    if (!week[workout.date]) week[workout.date] = [];
+    week[workout.date].push(workout.workoutId);
+  }
+  const pub = publicWorkout_(workout);
+  if (workout.status==='in_progress') ip.push(pub);
+  else if (workout.status==='completed'){
+    if (!(maxesFrom && workout.date && workout.date<maxesFrom)) known.push(workout.workoutId);
+    else known.push(workout.workoutId);
+    recent.push(pub);
+    recent.sort(function(a,b){ return String(b.date||'').localeCompare(String(a.date||'')) || (b.updatedAt||0)-(a.updatedAt||0); });
+  }
+  writeRecentRow_(uid, { recent:recent.slice(0,3), inProgress:ip, week:week, knownIds:known });
+}
+function backfillBests_L(){
+  const people = ensureMichael_() || sheetRows(getSS(), SHEET_PEOPLE, PEOPLE_HEADERS);
+  const logs = sheetRows(getSS(), SHEET_LOGS, LOG_HEADERS);
+  const map = loadSettingsMap_();
+  const groups = {};
+  logs.forEach(function(r){
+    const id = canonUser_(r.userId);
+    (groups[id] = groups[id] || []).push(r);
+  });
+  const ids = {};
+  people.forEach(function(p){ ids[canonUser_(p.userId)] = p; });
+  ids.michael = ids.michael || { userId:'michael', name:'Michael' };
+  Object.keys(groups).forEach(function(id){ if (!ids[id]) ids[id] = { userId:id, name:id }; });
+  const bestRows = [], recentRows = [];
+  Object.keys(ids).forEach(function(id){
+    const person = ids[id];
+    const settings = settingsFor_(person, people, map);
+    const workouts = workoutsFromRows_(groups[id]||[]);
+    const scored = scoreUser_(workouts, bodyWeightOf_(person, people, map), prefsOf_(settings.typePrefs), String(person.maxesFrom||''));
+    statesFromScore_(scored).forEach(function(st){ bestRows.push(stateToRow_(id, st)); });
+    const rec = recentFromWorkouts_(workouts, scored);
+    recentRows.push([id, JSON.stringify(rec.recent), JSON.stringify(rec.inProgress), JSON.stringify(rec.week), JSON.stringify(rec.knownIds)]);
+  });
+  rewriteBody_(getSheet(getSS(), SHEET_BESTS, BEST_HEADERS), BEST_HEADERS, bestRows);
+  rewriteBody_(getSheet(getSS(), SHEET_RECENT, RECENT_HEADERS), RECENT_HEADERS, recentRows);
+  noteBestWrite_();
+  return { ok:true, users:Object.keys(ids).length, rows:bestRows.length };
+}
+function summaryFromStores_(actor, today){
+  const ctx = userContext_(actor);
+  const uid = canonUser_(ctx.who.userId);
+  if (!userHasMeta_(uid)) rebuildUser_(ctx.who);
+  const bests = readBests_().filter(function(r){ return canonUser_(r.userId)===uid; });
+  const recentRows = readRecent_();
+  const mineRec = recentRows.filter(function(r){ return canonUser_(r.userId)===uid; })[0] || {};
+  const exercises = {}, dayMap = {};
+  bests.forEach(function(r){
+    const st = rowToState_(r);
+    if (st.kind==='exercise'){
+      exercises[st.key] = {
+        name:st.name, equipment:st.equipment, type:st.type,
+        metric:st.metric, weight:st.weight, reps:st.reps, seconds:st.seconds,
+        everyday:st.everyday, allOut:st.allOut, bestW:st.bestW, atWeight:st.atWeight,
+        hasMulti:st.hasMulti, fromSingles:st.fromSingles,
+        sessions:st.sessions, sessionReps:st.sessionReps, sessionWork:st.sessionWork,
+        work:st.totalWork, hold:st.hold, last:null
+      };
+    } else if (st.kind==='day'){
+      dayMap[st.key] = {
+        work:st.work, reps:st.dayReps, hold:st.dayHold, sets:st.daySets, volume:st.dayVolume,
+        date:st.date, count:st.dayCount, lastWork:st.lastWork, lastDate:st.lastDate, workoutId:st.workoutId
+      };
+    }
+  });
+  const recent = parseJson_(mineRec.recent)||[];
+  const inProgress = parseJson_(mineRec.inProgress)||[];
+  recent.forEach(function(w){
+    (w.exercises||[]).forEach(function(e){
+      const key = exKey_(e);
+      const bucket = exercises[key];
+      if (!bucket) return;
+      let best=null;
+      (e.sets||[]).forEach(function(s){
+        if (!completed_(s)) return;
+        if (!best || num_(s.weight)>num_(best.weight)) best = { weight:s.weight, reps:s.reps, date:w.date };
+      });
+      if (best && (!bucket.last || String(w.date||'')>=String(bucket.last.date||''))) bucket.last = best;
+    });
+  });
+  const days = readDayMap_(sheetRows(getSS(), SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, ctx.who); }));
   let house = [], youWeek = 0;
-  if (actor && today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))){
-    const h = houseFromLogs_(actor, today, logs, people);
-    house = h.others || [];
+  if (today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))){
+    const h = houseFromRecent_(ctx.who, today, ctx.people, recentRows);
+    house = h.others||[];
     youWeek = h.you ? h.you.weekCount : 0;
   }
-  const who = actor ? (findPerson_(people, actor.userId) || actor) : null;
   return {
     ok:true,
-    user: who ? userPublic_(who) : null,
-    days:days, settings:settings, house:house, youWeek:youWeek,
-    shared: actor ? visibleShared_(actor) : [],
-    backupDue: backupDue_(map),
-    summary: { exercises:exercises, days:dayMap, knownIds:knownIds },
+    user: userPublic_(ctx.who),
+    days:days, settings:settingsFor_(ctx.who, ctx.people, ctx.map),
+    house:house, youWeek:youWeek,
+    shared: visibleShared_(ctx.who),
+    backupDue: backupDue_(ctx.map),
+    summary: { exercises:exercises, days:dayMap, knownIds: parseJson_(mineRec.knownIds)||[] },
     recent:recent, inProgress:inProgress
   };
+}
+function houseFromRecent_(actor, today, people, recentRows){
+  const start = weekStartYmd_(today);
+  const end = addDaysYmd_(start, 6);
+  const tally = {};
+  (recentRows||[]).forEach(function(r){
+    const uid = canonUser_(r.userId);
+    const days = parseJson_(r.weekDays)||{};
+    const seen = {};
+    Object.keys(days).forEach(function(date){
+      if (date<start || date>end) return;
+      (days[date]||[]).forEach(function(id){
+        if (seen[id]) return;
+        seen[id] = 1;
+        if (!tally[uid]) tally[uid] = { week:0, today:false };
+        tally[uid].week++;
+        if (date===today) tally[uid].today = true;
+      });
+    });
+  });
+  const me = canonUser_(actor.userId);
+  const myName = String(actor.name||'').trim().toLowerCase();
+  const others = [];
+  people.forEach(function(p){
+    const id = canonUser_(p.userId);
+    const name = String(p.name||'').trim().toLowerCase();
+    if (id===me) return;
+    if (myName && name===myName) return;
+    const t = tally[id] || { week:0, today:false };
+    others.push({ name:String(p.name||''), userId:id, trainedToday:!!t.today, weekCount:t.week });
+  });
+  others.sort(function(a,b){ return a.name.localeCompare(b.name); });
+  const mine = tally[me] || { week:0, today:false };
+  return { ok:true, others:others, you:{ weekCount:mine.week } };
+}
+function buildSummary_(actor, today){
+  return summaryFromStores_(actor, today);
 }
 function getSummary_L(actor, today){
   const ver = cacheGet_('khsum_ver') || '0';
@@ -685,6 +1118,7 @@ function saveWorkout_L(w, actor){
     throw new Error('drop failed');
   }
   dropOldRevisions_(sh, w.workoutId, revision);
+  syncRecords_(actor, w);
   bumpSummary_();
   return { ok:true, updatedAt:w.updatedAt||now, revision:revision };
 }
@@ -721,6 +1155,7 @@ function deleteWorkout_L(workoutId, actor){
   const all = readBody_(sh, LOG_HEADERS);
   const kept = all.filter(function(r){ return String(r[0]) !== String(workoutId); });
   rewriteBody_(sh, LOG_HEADERS, kept);
+  rebuildUser_(recordsActor_(actor));
   bumpSummary_();
   return { ok:true };
 }
@@ -995,6 +1430,9 @@ function saveSettings_L(settings, actor){
     if (Object.prototype.hasOwnProperty.call(settings, 'bodyWeight')) map.bodyWeight = settings.bodyWeight;
     if (Object.prototype.hasOwnProperty.call(settings, 'typePrefs')) map.typePrefs = settings.typePrefs;
     saveSettingsMap_(map);
+  }
+  if (Object.prototype.hasOwnProperty.call(settings, 'bodyWeight') || Object.prototype.hasOwnProperty.call(settings, 'typePrefs')){
+    rebuildUser_(actor);
   }
   bumpSummary_();
   return { ok:true };

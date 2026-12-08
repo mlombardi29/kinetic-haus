@@ -365,7 +365,7 @@ test('a capitalized Michael can share, and only the chosen people see it', () =>
   assert.equal(headers[headers.length - 1], 'audience');
 });
 
-test('getSummary is one log read and matches the house card', () => {
+test('getSummary reads stored bests and matches the house card', () => {
   const g = load();
   g.post('setInitialPin', { userId: 'michael', newPin: '111' });
   g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('bench', 'Bench Press', [
@@ -380,7 +380,7 @@ test('getSummary is one log read and matches the house card', () => {
   const logsDuring = g.KH_READS.filter(n => n === 'Logs').length;
   const house = g.post('getHouse', { userId: 'michael', pin: '111', today: '2026-12-06' });
   assert.equal(sum.ok, true);
-  assert.equal(logsDuring, 1);
+  assert.equal(logsDuring, 0);
   const ex = sum.summary.exercises['bench press|dumbbells'];
   assert.equal(Number(ex.everyday.weight), 100);
   assert.equal(ex.hasMulti, true);
@@ -388,6 +388,122 @@ test('getSummary is one log read and matches the house card', () => {
   assert.equal(sum.youWeek, house.you.weekCount);
   assert.equal(JSON.stringify(sum.house), JSON.stringify(house.others));
   assert.equal(sum.recent.length, 2);
+});
+
+test('stored bests match a full recompute for iron, bodyweight, and timed', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('saveSettings', { userId: 'michael', pin: '111', settings: { bodyWeight: 180 } });
+  g.post('addUser', { userId: 'michael', pin: '111', name: 'Lorenzo', newPin: '222' });
+  const push = (id, name, date, exercises, who) => g.post('saveWorkout', Object.assign({
+    workout: {
+      workoutId: id, date, name, status: 'completed', updatedAt: 1000, notes: '',
+      exercises
+    }
+  }, who || { userId: 'michael', pin: '111' }));
+  push('iron1', 'Push', '2026-12-01', [{
+    name: 'Bench Press', equipment: 'Barbell', order: 0, notes: '',
+    sets: [{ setNumber: 1, weight: 100, reps: 8, completed: true }, { setNumber: 2, weight: 100, reps: 8, completed: true }]
+  }]);
+  push('iron2', 'Push', '2026-12-02', [{
+    name: 'Bench Press', equipment: 'Barbell', order: 0, notes: '',
+    sets: [{ setNumber: 1, weight: 140, reps: 1, completed: true }]
+  }]);
+  push('core1', 'Core', '2026-12-03', [
+    { name: 'Push-Ups', equipment: '', order: 0, notes: '', sets: [
+      { setNumber: 1, weight: '', reps: 10, completed: true },
+      { setNumber: 2, weight: '', reps: 10, completed: true }
+    ]},
+    { name: 'Plank', equipment: '', order: 1, notes: '', sets: [
+      { setNumber: 1, weight: '', reps: 45, completed: true }
+    ]}
+  ]);
+  push('core2', 'Core', '2026-12-04', [{
+    name: 'Push-Ups', equipment: '', order: 0, notes: '',
+    sets: [{ setNumber: 1, weight: '', reps: 8, completed: true }]
+  }]);
+  push('lz', 'Curl', '2026-12-06', [{
+    name: 'Bicep Curl', equipment: 'Dumbbells', order: 0, notes: '',
+    sets: [{ setNumber: 1, weight: 25, reps: 12, completed: true }]
+  }], { userId: 'lorenzo', pin: '222' });
+  const first = g.post('backfillBests', { userId: 'michael', pin: '111' });
+  assert.equal(first.ok, true);
+  const snapshot = JSON.stringify(g.KH_SS.getSheetByName('Bests')._rows);
+  const second = g.post('backfillBests', { userId: 'michael', pin: '111' });
+  assert.equal(second.ok, true);
+  assert.equal(JSON.stringify(g.KH_SS.getSheetByName('Bests')._rows), snapshot);
+  g.KH_READS = [];
+  const sum = g.post('getSummary', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(g.KH_READS.filter(n => n === 'Logs').length, 0);
+  const bench = sum.summary.exercises['bench press|barbell'];
+  assert.equal(bench.metric, 100);
+  assert.equal(bench.everyday.weight, 100);
+  assert.equal(bench.everyday.reps, 8);
+  assert.equal(bench.hasMulti, true);
+  assert.equal(bench.allOut.weight, 140);
+  const ups = sum.summary.exercises['push-ups|unspecified'];
+  assert.equal(ups.type, 'bodyweight');
+  assert.equal(ups.metric, 10);
+  assert.equal(ups.reps, 10);
+  const plank = sum.summary.exercises['plank|unspecified'];
+  assert.equal(plank.type, 'timed');
+  assert.equal(plank.metric, 45);
+  assert.equal(plank.seconds, 45);
+  const coreWork = (180 * 0.64) * 20 + (180 * 0.30) * 45 / 4;
+  assert.equal(g.bwFactor_('Push-Ups'), 0.64);
+  assert.equal(g.bwFactor_('Plank'), 0.30);
+  assert.equal(sum.summary.days.core.work, coreWork);
+  assert.equal(sum.summary.days.push.work, 1600);
+  assert.equal(sum.summary.exercises['bicep curl|dumbbells'], undefined);
+  const house = g.post('getHouse', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(sum.youWeek, house.you.weekCount);
+  assert.equal(JSON.stringify(sum.house), JSON.stringify(house.others));
+  g.KH_BEST_WRITES = [];
+  const worse = push('core3', 'Core', '2026-12-05', [{
+    name: 'Push-Ups', equipment: '', order: 0, notes: '',
+    sets: [
+      { setNumber: 1, weight: '', reps: 4, completed: true },
+      { setNumber: 2, weight: '', reps: 4, completed: true }
+    ]
+  }]);
+  assert.equal(worse.ok, true);
+  assert.equal(g.KH_BEST_WRITES.length, 0);
+  const again = g.post('getSummary', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(again.summary.days.core.work, coreWork);
+  assert.equal(again.summary.exercises['push-ups|unspecified'].metric, 10);
+  const better = push('core4', 'Core', '2026-12-05', [{
+    name: 'Push-Ups', equipment: '', order: 0, notes: '',
+    sets: [
+      { setNumber: 1, weight: '', reps: 20, completed: true },
+      { setNumber: 2, weight: '', reps: 20, completed: true }
+    ]
+  }]);
+  assert.equal(better.ok, true);
+  assert.equal(g.KH_BEST_WRITES.length, 1);
+  const raised = g.post('getSummary', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(raised.summary.exercises['push-ups|unspecified'].metric, 20);
+  assert.equal(raised.summary.days.core.work, (180 * 0.64) * 40);
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: {
+    workoutId: 'core1', date: '2026-12-03', name: 'Core', status: 'completed', updatedAt: 5000, notes: '',
+    exercises: [
+      { name: 'Push-Ups', equipment: '', order: 0, notes: '', sets: [
+        { setNumber: 1, weight: '', reps: 1, completed: true },
+        { setNumber: 2, weight: '', reps: 1, completed: true }
+      ]},
+      { name: 'Plank', equipment: '', order: 1, notes: '', sets: [
+        { setNumber: 1, weight: '', reps: 10, completed: true }
+      ]}
+    ]
+  }});
+  const deduped = g.post('getSummary', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(deduped.summary.exercises['push-ups|unspecified'].metric, 20);
+  assert.equal(deduped.summary.exercises['plank|unspecified'].metric, 10);
+  assert.equal(deduped.summary.days.core.work, (180 * 0.64) * 40);
+  g.post('resetMaxes', { userId: 'michael', pin: '111', date: '2026-12-03' });
+  const reset = g.post('getSummary', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(reset.summary.exercises['bench press|barbell'], undefined);
+  assert.equal(reset.summary.exercises['push-ups|unspecified'].metric, 20);
+  assert.equal(reset.summary.days.core.work, (180 * 0.64) * 40);
 });
 
 test('a PIN check does not read the workout history', () => {
