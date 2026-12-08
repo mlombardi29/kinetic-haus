@@ -18,7 +18,7 @@ function loadApp(){
     }
   };
   vm.createContext(context);
-  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession, applyServerUser, ownerToolsOn };', context);
+  vm.runInContext(main + '\nthis.__kh = { state, maxSnapshot, weekStartYmd, weekKey, todayISO, equipmentOptions, inferEquipment, houseCardHtml, num, exerciseIconKey, exerciseCard, detailsBlock, chevronMark, EX_ICON, viewLogger, shareSheetHtml, friendlyError, authFailureSignsOut, saveSession, readSession, clearSession, applyServerUser, ownerToolsOn, beginLoginAttempt, failLoginAttempt, invalidateLoginAttempts, maxSnapshot, viewHistory, dayCmpHtml };', context);
   const g = context.__kh;
   g.state.workouts = [];
   g.state.maxesFrom = '';
@@ -146,6 +146,57 @@ test('every live exercise gets a specific icon, and unknowns fall back', () => {
   assert.equal(g.exerciseIconKey('Mystery Movement', ''), 'generic');
   assert.equal(g.exerciseIconKey('Incline Dumbbell Press', 'Dumbbells'), 'incline-db');
   assert.equal(g.EX_ICON.generic.includes('<path'), true);
+});
+
+test('grey numbers come from the summary until history is loaded', () => {
+  const g = loadApp();
+  g.state.historyLoaded = false;
+  g.state.workouts = [];
+  g.state.summary = {
+    knownIds: ['old'],
+    exercises: {
+      'bench press|barbell': {
+        everyday: { weight: 100, reps: 8, date: '2026-11-01' },
+        hasMulti: true, fromSingles: false,
+        allOut: null,
+        bestW: { weight: 100, reps: 8, date: '2026-11-01' },
+        atWeight: { '100': { weight: 100, reps: 8, date: '2026-11-01' } }
+      }
+    }
+  };
+  const snap = g.maxSnapshot('Bench Press', 'Barbell', 'live');
+  assert.equal(snap.hasMulti, true);
+  assert.equal(snap.everyday.weight, 100);
+  const hist = g.viewHistory();
+  assert.match(hist, /Load history/);
+});
+
+test('the best-day bar uses the stored work number for a bodyweight day', () => {
+  const g = loadApp();
+  g.state.historyLoaded = false;
+  g.state.workouts = [];
+  g.state.bodyWeight = '100';
+  g.state.maxesFrom = '';
+  g.state.summary = { knownIds:['old'], days:{ core:{ work:512, reps:8, hold:0, sets:1, volume:0, date:'2026-12-01', count:1 } }, exercises:{} };
+  const html = g.dayCmpHtml({
+    workoutId:'live', name:'Core', status:'in_progress',
+    exercises:[{ name:'Push-Ups', equipment:'', sets:[{ setNumber:1, weight:'', reps:4, completed:true }] }]
+  });
+  assert.match(html, /VS BEST DAY/);
+  assert.match(html, /256<\/b>\/512 lbs/);
+});
+
+test('a late sign-in failure cannot wipe a successful sign-in', () => {
+  const g = loadApp();
+  g.state.user = { userId: 'michael', name: 'Michael', isOwner: true };
+  g.state.pin = '111';
+  const gen = g.beginLoginAttempt();
+  assert.equal(gen > 0, true);
+  assert.equal(g.beginLoginAttempt(), 0);
+  g.invalidateLoginAttempts();
+  assert.equal(g.failLoginAttempt(gen, { ok: false, error: 'Wrong PIN' }), 'stale');
+  assert.equal(g.state.user.userId, 'michael');
+  assert.equal(g.state.pin, '111');
 });
 
 test('a saved not-owner flag cannot hide Add someone once the Sheet says yes', () => {
