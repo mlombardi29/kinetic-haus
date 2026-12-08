@@ -365,6 +365,31 @@ test('a capitalized Michael can share, and only the chosen people see it', () =>
   assert.equal(headers[headers.length - 1], 'audience');
 });
 
+test('getSummary is one log read and matches the house card', () => {
+  const g = load();
+  g.post('setInitialPin', { userId: 'michael', newPin: '111' });
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('bench', 'Bench Press', [
+    { weight: 100, reps: 8, completed: true },
+    { weight: 100, reps: 8, completed: true }
+  ], { date: '2026-12-01', name: 'Push' }) });
+  g.post('saveWorkout', { userId: 'michael', pin: '111', workout: wo('allout', 'Bench Press', [
+    { weight: 140, reps: 1, completed: true }
+  ], { date: '2026-12-02', name: 'Push' }) });
+  g.KH_READS = [];
+  const sum = g.post('getSummary', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  const logsDuring = g.KH_READS.filter(n => n === 'Logs').length;
+  const house = g.post('getHouse', { userId: 'michael', pin: '111', today: '2026-12-06' });
+  assert.equal(sum.ok, true);
+  assert.equal(logsDuring, 1);
+  const ex = sum.summary.exercises['bench press|dumbbells'];
+  assert.equal(Number(ex.everyday.weight), 100);
+  assert.equal(ex.hasMulti, true);
+  assert.equal(Number(ex.allOut.weight), 140);
+  assert.equal(sum.youWeek, house.you.weekCount);
+  assert.equal(JSON.stringify(sum.house), JSON.stringify(house.others));
+  assert.equal(sum.recent.length, 2);
+});
+
 test('a PIN check does not read the workout history', () => {
   const g = load();
   g.post('setInitialPin', { userId: 'michael', newPin: '111' });

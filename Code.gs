@@ -93,6 +93,7 @@ function dispatch_(body){
     case 'deleteDay':      return deleteDay_L(body.name, actor);
     case 'saveSettings':   return saveSettings_L(body.settings, actor);
     case 'checkPin':       return actor ? { ok:true, user:userPublic_(actor) } : { ok:false, error:'Sign in required' };
+    case 'getSummary':     return actor ? getSummary_L(actor, body.today||'') : getSummary_L(null, body.today||'');
     case 'runBackup':      return runBackup_L();
     case 'getData':        return getData_L(actor, body.today||'');
     case 'getHouse':       return actor ? getHouse_L(actor, body.today||'') : { ok:false, error:'Sign in required' };
@@ -119,6 +120,9 @@ function getData(userId, pin, today){
 }
 function checkPin(userId, pin){
   return withLock(function(){ return dispatch_({ action:'checkPin', userId:userId, pin:pin }); });
+}
+function getSummary(userId, pin, today){
+  return withLock(function(){ return dispatch_({ action:'getSummary', userId:userId, pin:pin, today:today||'' }); });
 }
 function listUsers(){ return withLock(listUsers_L); }
 function saveWorkout(w, userId, pin){ return withUser_(userId, pin, function(actor){ return saveWorkout_L(w, actor); }); }
@@ -310,6 +314,7 @@ function resetMaxes_L(actor, body){
   if (!u) return { ok:false, error:'Unknown person' };
   u.maxesFrom = (raw==='' || raw==='clear') ? '' : raw;
   savePeople_(people);
+  bumpSummary_();
   return { ok:true, maxesFrom:u.maxesFrom };
 }
 
@@ -344,6 +349,177 @@ function backupDue_(map){
 function runBackup_L(){
   maybeBackupLogs_();
   return { ok:true };
+}
+function cacheGet_(key){
+  try {
+    if (typeof CacheService === 'undefined') return null;
+    return CacheService.getScriptCache().get(key);
+  } catch (e) { return null; }
+}
+function cachePut_(key, value){
+  try {
+    if (typeof CacheService === 'undefined') return;
+    if (value && value.length > 90000) return;
+    CacheService.getScriptCache().put(key, value, 21600);
+  } catch (e) {}
+}
+function bumpSummary_(){
+  try {
+    if (typeof CacheService === 'undefined') return;
+    CacheService.getScriptCache().put('khsum_ver', String(Date.now()), 21600);
+  } catch (e) {}
+}
+function equipKey_(v){
+  const s = String(v||'').trim().toLowerCase();
+  if (!s) return 'unspecified';
+  if (s.indexOf('dumbbell')===0) return 'dumbbells';
+  if (s.indexOf('barbell')===0) return 'barbell';
+  if (s.indexOf('machine')===0) return 'machine';
+  if (s.indexOf('cable')===0) return 'cable';
+  if (s.indexOf('body')===0) return 'bodyweight';
+  return s;
+}
+function resolvedEquip_(name, equipment){
+  if (equipment && String(equipment).trim()) return String(equipment).trim();
+  const n = String(name||'').toLowerCase();
+  if (n.indexOf('dumbbell')>=0) return 'Dumbbells';
+  if (n.indexOf('barbell')>=0) return 'Barbell';
+  if (/\bmachine\b/.test(n)) return 'Machine';
+  return '';
+}
+function e1rm_(w, r){
+  w = Number(w)||0; r = Number(r)||0;
+  if (w<=0) return r;
+  return w*(1 + r/30);
+}
+function better_(a, b){
+  if (!a) return b;
+  if (!b) return a;
+  const ea = e1rm_(a.weight, a.reps), eb = e1rm_(b.weight, b.reps);
+  if (eb !== ea) return eb>ea ? b : a;
+  if ((Number(b.weight)||0) !== (Number(a.weight)||0)) return (Number(b.weight)||0)>(Number(a.weight)||0) ? b : a;
+  return (Number(b.reps)||0) >= (Number(a.reps)||0) ? b : a;
+}
+function setLite_(s, date){
+  return { weight:s.weight, reps:s.reps, date:date||'' };
+}
+function buildSummary_(actor, today){
+  const ss = getSS();
+  const people = ensureMichael_() || sheetRows(ss, SHEET_PEOPLE, PEOPLE_HEADERS);
+  const logs = sheetRows(ss, SHEET_LOGS, LOG_HEADERS);
+  const mine = logs.filter(function(r){ return sameOwner_(r.userId, actor); });
+  const days = readDayMap_(sheetRows(ss, SHEET_DAYS, DAY_HEADERS).filter(function(r){ return sameOwner_(r.userId, actor); }));
+  const map = loadSettingsMap_();
+  const settings = settingsFor_(actor, people, map);
+  const workouts = workoutsFromRows_(mine);
+  const exercises = {};
+  const dayMap = {};
+  const knownIds = [];
+  const maxesFrom = actor ? String((findPerson_(people, actor.userId)||actor).maxesFrom||'') : String(map.maxesFrom||'');
+  workouts.forEach(function(w){
+    if (!w || w.status !== 'completed') return;
+    knownIds.push(w.workoutId);
+    if (maxesFrom && w.date && w.date < maxesFrom) return;
+    const dk = String(w.name||'').trim().toLowerCase();
+    if (dk){
+      if (!dayMap[dk]) dayMap[dk] = { work:0, reps:0, hold:0, sets:0, volume:0, date:'', count:0, lastWork:0, lastDate:'' };
+      const slot = dayMap[dk];
+      slot.count++;
+      let work=0, reps=0, hold=0, sets=0, volume=0;
+      (w.exercises||[]).forEach(function(e){
+        (e.sets||[]).forEach(function(s){
+          if (!(s.completed===true || String(s.completed).toUpperCase()==='TRUE')) return;
+          const wt=Number(s.weight)||0, rp=Number(s.reps)||0;
+          sets++; volume += wt*rp; work += wt*rp; reps += rp;
+        });
+      });
+      if (work > slot.work){ slot.work = work; slot.date = w.date||''; }
+      slot.reps = Math.max(slot.reps, reps);
+      slot.hold = Math.max(slot.hold, hold);
+      slot.sets = Math.max(slot.sets, sets);
+      slot.volume = Math.max(slot.volume, volume);
+      if (!slot.lastDate || String(w.date||'') >= String(slot.lastDate)){ slot.lastWork = work; slot.lastDate = w.date||''; }
+    }
+    (w.exercises||[]).forEach(function(e){
+      const done = (e.sets||[]).filter(function(s){
+        return (s.completed===true || String(s.completed).toUpperCase()==='TRUE') && ((Number(s.reps)||0)>0 || (Number(s.weight)||0)>0);
+      });
+      if (!done.length) return;
+      const key = String(e.name||'').toLowerCase()+'|'+equipKey_(resolvedEquip_(e.name, e.equipment));
+      if (!exercises[key]) exercises[key] = {
+        name:e.name, equipment:e.equipment||'',
+        everyday:null, allOut:null, bestW:null, atWeight:{},
+        hasMulti:false, singles:[], sessions:0, sessionReps:0, sessionWork:0, work:0, hold:0,
+        last:null
+      };
+      const bucket = exercises[key];
+      const marks = done.map(function(s){ return setLite_(s, w.date); });
+      bucket.sessions++;
+      let sr=0, sw=0;
+      marks.forEach(function(s){
+        const wt=Number(s.weight)||0, rp=Number(s.reps)||0;
+        sr += rp; sw += wt*rp; bucket.work += wt*rp;
+        if (rp > bucket.hold) bucket.hold = rp;
+        if (!bucket.bestW || wt>Number(bucket.bestW.weight) || (wt===Number(bucket.bestW.weight) && rp>Number(bucket.bestW.reps))) bucket.bestW = s;
+        const wk = String(wt);
+        if (!bucket.atWeight[wk] || rp > Number(bucket.atWeight[wk].reps)) bucket.atWeight[wk] = s;
+      });
+      if (sr > bucket.sessionReps) bucket.sessionReps = sr;
+      if (sw > bucket.sessionWork) bucket.sessionWork = sw;
+      if (!bucket.last || String(w.date||'') >= String(bucket.last.date||'')){
+        let best = marks[0];
+        marks.forEach(function(s){ if ((Number(s.weight)||0) > (Number(best.weight)||0)) best = s; });
+        bucket.last = best;
+      }
+      if (marks.length >= 2){
+        bucket.hasMulti = true;
+        marks.forEach(function(s){ bucket.everyday = better_(bucket.everyday, s); });
+      } else {
+        bucket.singles.push(marks);
+        marks.forEach(function(s){ bucket.allOut = better_(bucket.allOut, s); });
+      }
+    });
+  });
+  Object.keys(exercises).forEach(function(key){
+    const b = exercises[key];
+    if (!b.hasMulti && b.singles.length){
+      b.singles.forEach(function(marks){ marks.forEach(function(s){ b.everyday = better_(b.everyday, s); }); });
+      b.fromSingles = true;
+    } else b.fromSingles = false;
+    delete b.singles;
+  });
+  const completed = workouts.filter(function(w){ return w.status==='completed'; })
+    .sort(function(a,b){ return String(b.date||'').localeCompare(String(a.date||'')) || (b.updatedAt||0)-(a.updatedAt||0); });
+  const recent = completed.slice(0, 3);
+  const inProgress = workouts.filter(function(w){ return w.status==='in_progress'; });
+  let house = [], youWeek = 0;
+  if (actor && today && /^\d{4}-\d{2}-\d{2}$/.test(String(today))){
+    const h = houseFromLogs_(actor, today, logs, people);
+    house = h.others || [];
+    youWeek = h.you ? h.you.weekCount : 0;
+  }
+  const who = actor ? (findPerson_(people, actor.userId) || actor) : null;
+  return {
+    ok:true,
+    user: who ? userPublic_(who) : null,
+    days:days, settings:settings, house:house, youWeek:youWeek,
+    shared: actor ? visibleShared_(actor) : [],
+    backupDue: backupDue_(map),
+    summary: { exercises:exercises, days:dayMap, knownIds:knownIds },
+    recent:recent, inProgress:inProgress
+  };
+}
+function getSummary_L(actor, today){
+  const ver = cacheGet_('khsum_ver') || '0';
+  const who = actor ? canonUser_(actor.userId) : 'michael';
+  const key = 'khsum_'+who+'_'+(today||'')+'_'+ver;
+  const hit = cacheGet_(key);
+  if (hit){
+    try { const parsed = JSON.parse(hit); if (parsed && parsed.ok) return parsed; } catch (e) {}
+  }
+  const built = buildSummary_(actor, today);
+  cachePut_(key, JSON.stringify(built));
+  return built;
 }
 
 function userPublic_(u){
@@ -509,6 +685,7 @@ function saveWorkout_L(w, actor){
     throw new Error('drop failed');
   }
   dropOldRevisions_(sh, w.workoutId, revision);
+  bumpSummary_();
   return { ok:true, updatedAt:w.updatedAt||now, revision:revision };
 }
 
@@ -544,6 +721,7 @@ function deleteWorkout_L(workoutId, actor){
   const all = readBody_(sh, LOG_HEADERS);
   const kept = all.filter(function(r){ return String(r[0]) !== String(workoutId); });
   rewriteBody_(sh, LOG_HEADERS, kept);
+  bumpSummary_();
   return { ok:true };
 }
 
@@ -592,6 +770,7 @@ function saveDay_L(day, actor, oldName){
     added.push([day.name, '', '', '', uid, '', '', '', String(day.details)]);
   }
   rewriteBody_(sh, DAY_HEADERS, kept.concat(added));
+  bumpSummary_();
   return { ok:true };
 }
 
@@ -603,6 +782,7 @@ function deleteDay_L(name, actor){
     return !sameOwner_(r[4], actor);
   });
   rewriteBody_(sh, DAY_HEADERS, kept);
+  bumpSummary_();
   return { ok:true };
 }
 
@@ -700,6 +880,7 @@ function shareDay_L(actor, body){
     added.push([shareId, actor.userId, actor.name||'', dayName, '', '', '', '', '', now, '', '', audience]);
   }
   rewriteBody_(sh, SHARED_HEADERS, kept.concat(added));
+  bumpSummary_();
   return { ok:true, shareId:shareId, shared: visibleShared_(actor) };
 }
 
@@ -713,6 +894,7 @@ function unshareDay_L(actor, body){
   const sh = getSheet(getSS(), SHEET_SHARED, SHARED_HEADERS);
   const kept = readBody_(sh, SHARED_HEADERS).filter(function(r){ return String(r[0]) !== shareId; });
   rewriteBody_(sh, SHARED_HEADERS, kept);
+  bumpSummary_();
   return { ok:true };
 }
 
@@ -814,6 +996,7 @@ function saveSettings_L(settings, actor){
     if (Object.prototype.hasOwnProperty.call(settings, 'typePrefs')) map.typePrefs = settings.typePrefs;
     saveSettingsMap_(map);
   }
+  bumpSummary_();
   return { ok:true };
 }
 

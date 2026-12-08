@@ -379,7 +379,41 @@ function betterSet(a, b){
    cannot move the grey numbers. A heavy set inside a 2+ set day does.
    No multi-set history yet: the grey numbers fall back to the single-set best
    and the label says so. */
+function summaryKey(name, equipment){
+  return (name||'').toLowerCase()+'|'+equipKey(resolvedEquip(name, equipment));
+}
+function extraWorkouts(excludeId){
+  const known=(state.summary && state.summary.knownIds)||[];
+  return (state.workouts||[]).filter(w=>w && w.status==='completed' && w.workoutId!==excludeId && known.indexOf(w.workoutId)<0);
+}
+function snapFromSummary(name, equipment){
+  const s=state.summary && state.summary.exercises && state.summary.exercises[summaryKey(name, equipment)];
+  if(!s) return null;
+  return { everyday:s.everyday||null, allOut:s.allOut||null, bestW:s.bestW||null, atWeight:s.atWeight||{}, fromSingles:!!s.fromSingles, hasMulti:!!s.hasMulti };
+}
+function betterWeight(a, b){
+  if(!a) return b; if(!b) return a;
+  if(num(b.weight)>num(a.weight) || (num(b.weight)===num(a.weight) && num(b.reps)>num(a.reps))) return b;
+  return a;
+}
+function mergeSnaps(a, b){
+  if(!a) return b; if(!b) return a;
+  const at=Object.assign({}, a.atWeight||{});
+  Object.keys(b.atWeight||{}).forEach(k=>{ if(!at[k] || num(b.atWeight[k].reps)>num(at[k].reps)) at[k]=b.atWeight[k]; });
+  const hasMulti=!!(a.hasMulti||b.hasMulti);
+  let everyday=null;
+  if(a.hasMulti && b.hasMulti) everyday=betterSet(a.everyday, b.everyday);
+  else if(a.hasMulti) everyday=a.everyday;
+  else if(b.hasMulti) everyday=b.everyday;
+  else everyday=betterSet(a.everyday, b.everyday);
+  return { everyday, allOut:betterSet(a.allOut, b.allOut), bestW:betterWeight(a.bestW, b.bestW), atWeight:at, hasMulti, fromSingles:!hasMulti && !!(a.fromSingles||b.fromSingles||a.everyday||b.everyday) };
+}
 function maxSnapshot(name, equipment, excludeId){
+  const scanned=maxSnapshotScan(state.historyLoaded ? state.workouts : extraWorkouts(excludeId), name, equipment, excludeId);
+  if(state.historyLoaded || !state.summary) return scanned;
+  return mergeSnaps(snapFromSummary(name, equipment), scanned) || scanned;
+}
+function maxSnapshotScan(list, name, equipment, excludeId){
   const want=equipKey(resolvedEquip(name, equipment));
   const multi=[], single=[];
   const consider=w=>{
@@ -394,7 +428,7 @@ function maxSnapshot(name, equipment, excludeId){
       (done.length>=2 ? multi : single).push(done);
     });
   };
-  state.workouts.forEach(consider);
+  (list||[]).forEach(consider);
   const pool = multi.length ? multi : single;
   let everyday=null, allOut=null, bestW=null;
   const atWeight={};
@@ -410,7 +444,9 @@ function maxSnapshot(name, equipment, excludeId){
 /* Most recent historical values for an exercise (for the greyed placeholder hint). */
 function lastUsed(name){
   const k=(name||'').toLowerCase();
-  const ws=state.workouts.filter(w=>w.status==='completed' && (!state.active||w.workoutId!==state.active.workoutId))
+  const pool=state.historyLoaded ? state.workouts : extraWorkouts(state.active&&state.active.workoutId);
+  let fromList=null;
+  const ws=pool.filter(w=>w.status==='completed' && (!state.active||w.workoutId!==state.active.workoutId))
     .slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.updatedAt||0)-(a.updatedAt||0));
   for(const w of ws){
     const e=(w.exercises||[]).find(x=>x.name.toLowerCase()===k);
@@ -418,10 +454,19 @@ function lastUsed(name){
       let best=null;
       e.sets.forEach(s=>{ if(s.completed){ if(!best || num(s.weight)>num(best.weight)) best=s; } });
       if(!best) best=e.sets[e.sets.length-1];
-      if(best && (num(best.weight)>0||num(best.reps)>0)) return { weight:best.weight, reps:best.reps };
+      if(best && (num(best.weight)>0||num(best.reps)>0)){ fromList={ weight:best.weight, reps:best.reps, date:w.date }; break; }
     }
   }
-  return null;
+  if(state.historyLoaded || !state.summary) return fromList;
+  let fromSum=null;
+  Object.keys(state.summary.exercises||{}).forEach(key=>{
+    if(key.split('|')[0]!==k) return;
+    const last=state.summary.exercises[key].last;
+    if(last && (!fromSum || String(last.date||'')>String(fromSum.date||''))) fromSum=last;
+  });
+  if(!fromList) return fromSum;
+  if(!fromSum) return fromList;
+  return String(fromList.date||'')>=String(fromSum.date||'') ? fromList : fromSum;
 }
 /* Best historical record for PR detection (excludes the in-progress workout). */
 function exerciseBest(name, excludeId){
@@ -452,7 +497,16 @@ function allTimeBest_(name, excludeId, equipment){
   const pair=snap.everyday;
   const out={ weight:0, reps:0, hold:0, sessionReps:0, sessionWork:0, work:0, date: pair&&pair.date||'', sessions:0, snap };
   if(pair){ out.weight=num(pair.weight); out.reps=num(pair.reps); out.hold=num(pair.reps); }
-  state.workouts.filter(w=>w.status==='completed' && w.workoutId!==excludeId).forEach(w=>{
+  const sumEx=!state.historyLoaded && state.summary && state.summary.exercises && state.summary.exercises[summaryKey(name, equipment)];
+  if(sumEx){
+    out.sessions=num(sumEx.sessions);
+    out.sessionReps=Math.max(out.sessionReps, num(sumEx.sessionReps));
+    out.sessionWork=Math.max(out.sessionWork, num(sumEx.sessionWork));
+    out.work=num(sumEx.work);
+    if(num(sumEx.hold)>out.hold) out.hold=num(sumEx.hold);
+  }
+  const source=state.historyLoaded ? state.workouts : extraWorkouts(excludeId);
+  source.filter(w=>w.status==='completed' && w.workoutId!==excludeId).forEach(w=>{
     if(state.maxesFrom && w.date && w.date<state.maxesFrom) return;
     (w.exercises||[]).forEach(e=>{
       if((e.name||'').toLowerCase()!==k) return;
@@ -488,7 +542,10 @@ function dayBest_(name, excludeId){
   const k=(name||'').trim().toLowerCase();
   const out={ work:0, reps:0, hold:0, sets:0, volume:0, date:'', count:0, lastWork:0, lastDate:'' };
   if(!k) return out;
-  const prior=state.workouts
+  const base=!state.historyLoaded && state.summary && state.summary.days && state.summary.days[k];
+  if(base) Object.assign(out, base);
+  const source=state.historyLoaded ? state.workouts : extraWorkouts(excludeId);
+  const prior=source
     .filter(w=>w.status==='completed' && w.workoutId!==excludeId && (w.name||'').trim().toLowerCase()===k)
     .sort((a,b)=>(b.date||'').localeCompare(a.date||''));
   prior.forEach(w=>{
@@ -500,7 +557,7 @@ function dayBest_(name, excludeId){
     out.sets=Math.max(out.sets, workoutSetsDone(w));
     out.volume=Math.max(out.volume, workoutVolume(w));
   });
-  if(prior.length){ out.lastWork=workoutWork(prior[0]); out.lastDate=prior[0].date; }
+  if(prior.length && (!out.lastDate || String(prior[0].date||'')>=String(out.lastDate))){ out.lastWork=workoutWork(prior[0]); out.lastDate=prior[0].date; }
   return out;
 }
 function fmtSetHint(type,w,r){
@@ -856,6 +913,7 @@ async function apiPost(action, payload){
         case 'saveSettings':  return await gasRun('saveSettings', payload.settings, uid, pin);
         case 'getData':       return await gasRun('getData', uid, pin, payload.today||'');
         case 'checkPin':      return await gasRun('checkPin', uid, pin);
+        case 'getSummary':    return await gasRun('getSummary', uid, pin, payload.today||'');
         case 'runBackup':     return await gasRun('runBackup');
         case 'listUsers':     return await gasRun('listUsers');
         case 'setInitialPin': return await gasRun('setInitialPin', payload.userId, payload.newPin);
@@ -914,7 +972,14 @@ function cacheKey(){ return 'kh_cache_'+userCacheId(); }
 function unsyncedKey(){ return 'kh_unsynced_'+userCacheId(); }
 function cacheSave(){
   const key=cacheKey();
-  Store.set(key, JSON.stringify({ days:state.days, workouts:state.workouts, unit:state.unit, maxesFrom:state.maxesFrom||'' }));
+  let workouts=state.workouts, historyLoaded=!!state.historyLoaded;
+  if(!historyLoaded){
+    try{
+      const prev=JSON.parse(Store.get(key)||'{}');
+      if(prev.historyLoaded && prev.workouts && prev.workouts.length){ workouts=prev.workouts; historyLoaded=true; }
+    }catch(e){}
+  }
+  Store.set(key, JSON.stringify({ days:state.days, workouts:workouts, unit:state.unit, maxesFrom:state.maxesFrom||'', historyLoaded:historyLoaded, summary:state.summary||null }));
   if(userCacheId()==='michael') Store.set(KEY.cache, Store.get(key)); // the phone app that is live today reads kh_cache
 }
 function cacheLoad(){
@@ -926,6 +991,8 @@ function cacheLoad(){
     if(c.workouts) state.workouts = c.workouts;
     if(c.unit) state.unit = c.unit;
     if(c.maxesFrom) state.maxesFrom = c.maxesFrom;
+    if(c.summary) state.summary = c.summary;
+    if(c.historyLoaded) state.historyLoaded = true;
   }catch(e){}
   try{ state.customEx = JSON.parse(Store.get(KEY.custom)||'[]'); }catch(e){ state.customEx=[]; }
   try{ state.typePrefs = JSON.parse(Store.get(KEY.tp)||'{}'); }catch(e){ state.typePrefs={}; }
@@ -1095,10 +1162,14 @@ async function refreshSession(){
   try{
     const listed = await apiGetActionRetry('listUsers');
     if(listed && listed.ok && listed.users){ state.people=listed.users; savePeopleCache(); }
-    const data = await apiPostRetry('getData', { today:todayISO() });
+    const data = await apiPostRetry('getSummary', { today:todayISO() });
     state.loading=false;
     state.historyLoading=false;
-    if(data && data.ok){ enterSession(data); if(data.backupDue) apiPost('runBackup').catch(()=>{}); return; }
+    if(data && data.ok){ applySummary(data); if(state.view==='home') render(); return; }
+    if(data && data.error && String(data.error).indexOf('Unknown action')>=0){
+      const full = await apiPostRetry('getData', { today:todayISO() });
+      if(full && full.ok){ enterSession(full); return; }
+    }
     if(authFailureSignsOut(data)){ signOutToLogin(data.error==='Wrong PIN'?'Wrong PIN':'Sign in again.'); return; }
     state.online=false;
     state.syncNote=friendlyError(data);
@@ -1216,6 +1287,7 @@ function enterSession(data){
   cacheLoad();
   loadUnsynced();
   applyCloud(data);
+  state.historyLoaded=true;
   (state.unsyncedIds||[]).forEach(id=>saveQueue.add(id));
   if(saveQueue.size) flushSaves();
   state.view='home';
@@ -1251,13 +1323,17 @@ async function retryConnect(){
   state.loading=true; state.loadFailed=false; render();
   state.gas = await waitForGAS();
   if(!state.apiUrl && !state.gas) state.apiUrl=loadApiUrl();
-  const res = await apiGetRetry(4);
+  const wantFull = state.historyLoaded || state.view==='history' || state.view==='progress' || state.view==='exercise';
+  const data = await apiPostRetry(wantFull ? 'getData' : 'getSummary', { today:todayISO() });
   state.loading=false;
-  if(res.ok && res.data && res.data.ok){ applyCloud(res.data); state.loadFailed=false; }
-  else {
+  if(data && data.ok){
+    if(wantFull || (data.workouts && data.workouts.length && !data.summary)){ applyCloud(data); state.historyLoaded=true; }
+    else applySummary(data);
+    state.loadFailed=false;
+  } else {
     state.loadFailed=true;
     state.online=false;
-    state.loadErr = res.err ? String(res.err && res.err.message || res.err) : 'Could not reach the Sheet';
+    state.loadErr = (data && data.error) || 'Could not reach the Sheet';
   }
   render();
 }
@@ -1502,8 +1578,8 @@ function syncBanner(){
       ? `<button onclick="retryUnsynced()" class="mt-2 text-xs font-semibold text-white btn-press">Try uploading again</button>`
       : `<button onclick="retryConnect()" class="mt-2 text-xs font-semibold text-white btn-press">Try again</button>`;
   } else if(showLoading){
-    title = 'Loading your history';
-    body = 'Your saved workouts will show up in a moment. Nothing was deleted.';
+    title = 'Loading your records';
+    body = 'Your bests and last few workouts will show up in a moment. The full list stays on the Sheet until you open History.';
   } else {
     title = 'Still loading';
     body = state.workouts.length
@@ -1692,12 +1768,15 @@ function openHomeFromCache(user, pin){
   state.historyLoading=!state.cloudLoaded;
   state.loadFailed=false;
   render();
-  loadHistoryInBackground();
+  loadSummaryInBackground();
 }
-async function loadHistoryInBackground(){
-  const data=await apiPostRetry('getData', { today:todayISO() });
+async function loadSummaryInBackground(){
+  const data=await apiPostRetry('getSummary', { today:todayISO() });
   if(!state.user) return;
   state.historyLoading=false;
+  if(data && data.error && String(data.error).indexOf('Unknown action')>=0){
+    return loadFullHistory();
+  }
   if(!data || !data.ok){
     if(authFailureSignsOut(data)) return;
     state.online=false;
@@ -1705,13 +1784,60 @@ async function loadHistoryInBackground(){
     if(state.view==='home') render();
     return;
   }
+  applySummary(data);
+  if(state.view==='home' || state.view==='days' || state.view==='shared') render();
+}
+function applySummary(data){
+  if(!data || !data.ok) return;
   applyServerUser(data);
-  applyCloud(data);
-  saveSession();
+  const cDays=data.days||{};
+  if(Object.keys(cDays).length) state.days=cDays;
+  else if(data.days && Object.keys(state.days).length) pushAllDays();
+  if(data.settings && data.settings.unit){ state.unit=data.settings.unit; Store.set(KEY.unit,state.unit); }
+  if(data.settings && data.settings.typePrefs){ try{ state.typePrefs=JSON.parse(data.settings.typePrefs)||{}; Store.set(KEY.tp,JSON.stringify(state.typePrefs)); }catch(e){} }
+  if(data.settings && num(data.settings.bodyWeight)>0){ state.bodyWeight=String(num(data.settings.bodyWeight)); Store.set(KEY.bw,state.bodyWeight); }
+  if(data.settings && data.settings.maxesFrom!=null) state.maxesFrom=String(data.settings.maxesFrom||'');
+  if(data.house) state.house=data.house;
+  if(data.youWeek!=null) state.youWeek=data.youWeek;
+  if(data.shared) state.shared=data.shared;
+  if(data.summary) state.summary=data.summary;
+  if(!state.historyLoaded){
+    const incoming=(data.recent||[]).concat(data.inProgress||[]);
+    state.workouts=mergeWorkouts(state.workouts, incoming).merged;
+  }
   state.online=true;
+  state.cloudLoaded=true;
+  Store.set(KEY.cloudOk,'1');
+  state.historyLoading=false;
   state.syncNote='';
+  clearBestCache();
+  saveSession();
+  cacheSave();
   if(data.backupDue) apiPost('runBackup').catch(()=>{});
-  if(state.view==='home' || state.view==='history' || state.view==='progress' || state.view==='days' || state.view==='shared') render();
+}
+async function loadFullHistory(){
+  if(state.historyLoaded) return;
+  if(state._histFlight) return state._histFlight;
+  state.historyLoading=true;
+  if(state.view==='history' || state.view==='progress' || state.view==='exercise') render();
+  state._histFlight=(async()=>{
+    const data=await apiPostRetry('getData', { today:todayISO() });
+    state.historyLoading=false;
+    state._histFlight=null;
+    if(!state.user) return;
+    if(!data || !data.ok){
+      if(authFailureSignsOut(data)) return;
+      state.syncNote='Still loading your history. Tap to try again.';
+      render();
+      return;
+    }
+    applyCloud(data);
+    state.historyLoaded=true;
+    clearBestCache();
+    cacheSave();
+    render();
+  })();
+  return state._histFlight;
 }
 function viewShared(){
   const list=state.shared||[];
@@ -3149,6 +3275,16 @@ function histListHtml(){
   }).join('');
 }
 function viewHistory(){
+  if(!state.historyLoaded){
+    const recent=(state.workouts||[]).filter(w=>w.status==='completed').slice(0,3);
+    return `${brandBar()}
+    <div class="px-5 mt-4">
+      <h1 class="font-display font-700 text-2xl">History</h1>
+      <p class="text-mute text-sm mt-2">Your records are already loaded. The full list stays on the Sheet until you ask for it.</p>
+      <button type="button" onclick="loadFullHistory()" class="mt-4 w-full rounded-2xl py-4 font-display font-700 text-ink" style="background:#fff" ${state.historyLoading?'disabled':''}>${state.historyLoading?'Loading history…':'Load history'}</button>
+    </div>
+    <div class="px-5 mt-4 space-y-3">${recent.map(recentCard).join('')}</div>`;
+  }
   const names={};
   state.workouts.forEach(w=>{ const n=(w.name||'').trim(); if(n) names[n]=(names[n]||0)+1; });
   const chips=Object.keys(names).sort((a,b)=>names[b]-names[a]).slice(0,8);
@@ -3571,6 +3707,10 @@ function exGroupsHtml(){
 }
 
 function viewProgress(){
+  if(!state.historyLoaded){
+    if(!state.historyLoading) loadFullHistory();
+    return `${brandBar()}<div class="px-6 pt-20 text-center"><h1 class="font-display font-700 text-2xl">Loading history…</h1><p class="text-mute text-sm mt-2">Charts and milestones use every workout, so this screen waits for the full list.</p></div>`;
+  }
   const done=state.workouts.filter(w=>w.status==='completed');
   const totalWork=done.reduce((a,w)=>a+workoutWork(w),0);
   const totalSets=done.reduce((a,w)=>a+workoutSetsDone(w),0);
@@ -3695,8 +3835,14 @@ function drawProgressCharts(){
    EXERCISE DETAIL
    ================================================================= */
 let _exName='', _exAllLogs=false;
-function openExercise(name){ _exName=name; _exAllLogs=false; go('exercise'); }
+function openExercise(name){ _exName=name; _exAllLogs=false; if(!state.historyLoaded){ go('exercise'); loadFullHistory(); return; } go('exercise'); }
 function viewExerciseDetail(){
+  if(!state.historyLoaded){
+    return `<div class="px-6 pt-20 text-center"><h1 class="font-display font-700 text-2xl">Loading history…</h1><p class="text-mute text-sm mt-2">This chart uses every session of this exercise.</p><button type="button" onclick="go('progress')" class="mt-4 accent-text font-semibold">Back</button></div>`;
+  }
+  return viewExerciseDetailBody();
+}
+function viewExerciseDetailBody(){
   const m=allExerciseStats().find(x=>x.name.toLowerCase()===_exName.toLowerCase());
   if(!m) return `<div class="px-5 pt-20 text-center text-mute">No data.<button onclick="go('progress')" class="block mx-auto mt-3 accent-text font-semibold">Back</button></div>`;
   const recentW = m.bestWeightDate && (Date.now()-new Date(m.bestWeightDate+'T00:00:00').getTime() < 21*864e5);
@@ -3958,7 +4104,11 @@ function findingRow(id, title, detail){
     <div class="text-[11px] text-mute mt-0.5">${esc(detail)}</div>
   </button>`;
 }
-function openDataCheck(){
+async function openDataCheck(){
+  if(!state.historyLoaded){
+    await loadFullHistory();
+    if(!state.historyLoaded){ toast('Still loading your history. Tap to try again.','err'); return; }
+  }
   const a=dataAnomalies();
   const dg=dupGroups(a.dup), cg=dupGroups(a.conflict);
   const block=(title,note,rows)=> rows.length ? `<p class="text-[11px] font-bold tracking-widest text-mute mt-4 mb-1.5">${title}</p>
@@ -4036,12 +4186,13 @@ function exAnomalyBanner(name){
 /* =================================================================
    SETTINGS
    ================================================================= */
-function _anomCount(){ try{ return dataAnomalies().total; }catch(e){ return 0; } }
+function _anomCount(){ if(!state.historyLoaded) return 0; try{ return dataAnomalies().total; }catch(e){ return 0; } }
 async function openSettings(){
   // A saved "not the owner" must not hide the tools if the Sheet says otherwise.
+  // The owner flag rides on the small sign-in reply, so Settings does not download every workout.
   if(!state.legacy && state.user && state.pin && !state.user.isOwner){
     try{
-      const data=await apiPost('getData', { today:todayISO() });
+      const data=await apiPost('checkPin');
       if(data && data.ok) applyServerUser(data);
     }catch(e){}
   }
