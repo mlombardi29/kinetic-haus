@@ -64,12 +64,16 @@
   /* MONOCHROME brand palette. --volt = white primary fill. --edge = yellow,
      used ONLY as an outline/stroke (focus rings, in-progress border, PR markers,
      chart lines, earned-badge ring) — never as a filled background or text. */
-  :root { --volt:#ffffff; --edge:#d8ff4f; }
+  :root { --volt:#ffffff; --edge:#d8ff4f; --kb:0px; }
   html,body{background:#0a0a0b;}
+  /* Clears the keyboard plus the Save/Finish bar (same 86px the page already pads). */
+  html,body{ scroll-padding-bottom:calc(var(--kb) + env(safe-area-inset-bottom) + 86px); }
+  #bottomNav, #loggerBar{ bottom:var(--kb); }
   body{ -webkit-tap-highlight-color:transparent; font-family:Inter,system-ui,sans-serif; color:#f4f4f6; overscroll-behavior-y:none; }
   *{ -webkit-touch-callout:none; }
   ::-webkit-scrollbar{ width:0; height:0; }
   input,select,textarea{ font-size:16px; } /* prevent iOS zoom */
+  input,textarea{ scroll-margin-bottom:calc(var(--kb) + env(safe-area-inset-bottom) + 86px); }
   input[type=number]::-webkit-outer-spin-button,
   input[type=number]::-webkit-inner-spin-button{ -webkit-appearance:none; margin:0; }
   input[type=number]{ -moz-appearance:textfield; }
@@ -2235,7 +2239,7 @@ function viewLogger(){
       <button onclick="leaveLogger()" class="w-10 h-10 rounded-full chip btn-press flex items-center justify-center text-mute shrink-0">
         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m15 6-6 6 6 6"/></svg>
       </button>
-      <input id="woName" value="${esc(w.name)}" class="bg-transparent text-center font-display font-700 text-xl flex-1 min-w-0 outline-none" />
+      <input id="woName" value="${esc(w.name)}" autocapitalize="words" class="bg-transparent text-center font-display font-700 text-xl flex-1 min-w-0 outline-none" />
       <div class="w-10 shrink-0"></div>
     </div>
     <div id="saveFlag" class="text-center text-[11px] font-semibold text-mute h-4 leading-4"></div>
@@ -2270,13 +2274,13 @@ function viewLogger(){
 
   <!-- workout notes -->
   <div class="px-3 mt-2.5">
-    <textarea id="woNotes" rows="2" placeholder="Workout notes…" class="field w-full p-3 text-sm placeholder:text-mute resize-none">${esc(w.notes||'')}</textarea>
+    <textarea id="woNotes" rows="2" autocapitalize="sentences" placeholder="Workout notes…" class="field w-full p-3 text-sm placeholder:text-mute resize-none">${esc(w.notes||'')}</textarea>
   </div>
   <div class="px-3 mt-2"><button onclick="discardWorkout()" class="w-full text-center text-xs font-semibold text-red-400/80 py-2 btn-press">${done?'Delete this workout':'Discard workout'}</button></div>
   <div class="h-24"></div>
 
   <!-- ALWAYS-VISIBLE action bar (you can save the moment you put the phone down) -->
-  <div class="glass fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md border-t border-line z-30 px-3 pt-2.5 nav-safe">
+  <div id="loggerBar" class="glass fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md border-t border-line z-30 px-3 pt-2.5 nav-safe">
     <div class="grid grid-cols-2 gap-2.5 pb-1.5">
       <button onclick="saveAndLater()" class="btn-press rounded-xl py-3.5 chip font-display font-700 tracking-wide text-sm flex items-center justify-center gap-1.5">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5 4h11l3 3v13H5zM8 4v5h7M8 20v-6h8v6"/></svg>
@@ -2911,7 +2915,7 @@ function exNote(i){
   const w=state.active; const e=w.exercises[i];
   modal(`<div class="p-5">
     <h3 class="font-display font-700 text-xl mb-3">${esc(e.name)} — note</h3>
-    <textarea id="exNoteTa" rows="3" class="field w-full p-3 text-sm" placeholder="e.g. felt strong, increase next time">${esc(e.notes||'')}</textarea>
+    <textarea id="exNoteTa" rows="3" autocapitalize="sentences" class="field w-full p-3 text-sm" placeholder="e.g. felt strong, increase next time">${esc(e.notes||'')}</textarea>
     <div class="grid grid-cols-2 gap-3 mt-4">
       <button onclick="closeModal()" class="rounded-xl py-3 chip font-semibold btn-press">Cancel</button>
       <button onclick="saveExNote(${i})" class="rounded-xl py-3 font-bold text-ink btn-press" style="background:var(--volt)">Save</button>
@@ -2925,7 +2929,7 @@ function openAddExercise(){
   modal(`<div class="flex flex-col flex-1 min-h-0">
     <div class="p-5 pb-3 border-b border-line shrink-0">
       <h3 class="font-display font-700 text-xl mb-3">Add exercise</h3>
-      <input id="newExName" placeholder="Search or type an exercise…" class="field w-full p-3.5 text-base" autocomplete="off" oninput="renderExSuggest(this.value)"/>
+      <input id="newExName" placeholder="Search or type an exercise…" class="field w-full p-3.5 text-base" autocomplete="off" autocapitalize="off" autocorrect="off" oninput="renderExSuggest(this.value)"/>
       <div class="flex items-center gap-2 mt-3">
         <span class="text-xs font-bold tracking-widest text-mute">SETS</span>
         <div class="flex items-center gap-1 chip rounded-lg px-1">
@@ -2938,7 +2942,8 @@ function openAddExercise(){
     </div>
     <div id="exSuggest" class="p-3 overflow-y-auto flex-1 min-h-0 nav-safe"></div>
   </div>`,'sheet-full');
-  setTimeout(()=>{ renderExSuggest(''); $('#newExName')?.focus(); },50);
+  renderExSuggest('');
+  setTimeout(()=>{ $('#newExName')?.focus(); },280);
 }
 let _newExSets=3;
 function bumpExSets(d){ _newExSets=Math.max(1,Math.min(15,_newExSets+d)); const el=$('#newExSets'); if(el) el.textContent=_newExSets; }
@@ -2961,7 +2966,10 @@ function renderExSuggest(q){
       <svg class="w-4 h-4 text-mute shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 5v14M5 12h14"/></svg>
     </button>`).join('');
   if(!results.length && qq && exact){ html += `<p class="text-mute text-sm text-center py-6">Already in your list.</p>`; }
-  box.innerHTML = html;
+  // One frame later, so iOS does not re-arm shift while it is still handling the key.
+  const paint=()=>{ const b=$('#exSuggest'); if(b) b.innerHTML=html; };
+  if(typeof requestAnimationFrame==='function') requestAnimationFrame(paint);
+  else paint();
 }
 function addExerciseByName(name, custom){
   name=(name||'').trim(); if(!name){ toast('Enter a name','err'); return; }
@@ -3140,16 +3148,16 @@ function renderDayEditor(){
   const exs=d.exercises.slice().sort((a,b)=>a.order-b.order);
   modal(`<div class="flex flex-col flex-1 min-h-0">
     <div class="p-5 pb-3 border-b border-line shrink-0">
-      <input id="dayName" value="${esc(d.name)}" placeholder="Day name (e.g. Leg Day)" class="bg-transparent font-display font-700 text-2xl w-full outline-none placeholder:text-mute"/>
+      <input id="dayName" value="${esc(d.name)}" autocapitalize="words" placeholder="Day name (e.g. Leg Day)" class="bg-transparent font-display font-700 text-2xl w-full outline-none placeholder:text-mute"/>
       <label class="block text-[11px] font-bold tracking-widest text-mute mt-3">DAY DETAILS</label>
-      <textarea id="dayDetails" rows="2" placeholder="Optional guidance for the whole day" class="field w-full p-3 text-sm mt-1" oninput="setDayDetails(this.value)">${esc(d.details||'')}</textarea>
+      <textarea id="dayDetails" rows="2" autocapitalize="sentences" placeholder="Optional guidance for the whole day" class="field w-full p-3 text-sm mt-1" oninput="setDayDetails(this.value)">${esc(d.details||'')}</textarea>
     </div>
     <div id="dayExList" class="p-4 space-y-2 overflow-y-auto flex-1 min-h-0">
       ${ exs.length ? exs.map((e,i)=>dayExRow(e,i)).join('') : `<p class="text-mute text-sm text-center py-6">Add exercises below.</p>` }
     </div>
     <div class="p-4 border-t border-line shrink-0 nav-safe">
       <div class="flex gap-2 mb-3">
-        <input id="dayNewEx" placeholder="Add exercise" class="field flex-1 p-3 text-base min-w-0" autocomplete="off" list="exDatalist" onkeydown="if(event.key==='Enter')addDayEx()"/>
+        <input id="dayNewEx" placeholder="Add exercise" class="field flex-1 p-3 text-base min-w-0" autocomplete="off" autocapitalize="off" autocorrect="off" list="exDatalist" onkeydown="if(event.key==='Enter')addDayEx()"/>
         <datalist id="exDatalist">${ suggestExercises('',300).map(n=>`<option value="${esc(n)}">`).join('') }</datalist>
         <input id="dayNewSets" type="number" inputmode="numeric" value="3" class="field w-14 p-2 text-center font-display font-600"/>
         <button onclick="addDayEx()" class="rounded-xl px-4 font-bold text-ink btn-press" style="background:var(--volt)">+</button>
@@ -3179,7 +3187,7 @@ function dayExRow(e,i){
       </button>
     </div>
     <input value="${esc(e.repRange||'')}" placeholder="Target reps, e.g. 5-10" class="field w-full p-2 text-sm" oninput="setDayRepRange(${i}, this.value)"/>
-    <textarea rows="2" placeholder="How to do this (optional)" class="field w-full p-2 text-sm" oninput="setDayExDetails(${i}, this.value)">${esc(e.details||'')}</textarea>
+    <textarea rows="2" autocapitalize="sentences" placeholder="How to do this (optional)" class="field w-full p-2 text-sm" oninput="setDayExDetails(${i}, this.value)">${esc(e.details||'')}</textarea>
   </div>`;
 }
 function dayExAt(i){ return _dayDraft.exercises.slice().sort((a,b)=>a.order-b.order)[i]; }
@@ -3297,7 +3305,7 @@ function viewHistory(){
     <h1 class="font-display font-700 text-2xl">History</h1>
     <div class="field flex items-center gap-2 mt-3 px-3">
       <svg class="w-5 h-5 text-mute" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="m21 21-4.3-4.3M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z"/></svg>
-      <input value="${esc(_histQ)}" oninput="_histQ=this.value;updateHistoryList()" placeholder="Search workouts or exercises" class="bg-transparent py-3 w-full outline-none text-base placeholder:text-mute"/>
+      <input value="${esc(_histQ)}" autocapitalize="off" autocorrect="off" oninput="_histQ=this.value;updateHistoryList()" placeholder="Search workouts or exercises" class="bg-transparent py-3 w-full outline-none text-base placeholder:text-mute"/>
     </div>
   </div>
   ${syncBanner()}
@@ -3308,7 +3316,12 @@ function viewHistory(){
   <div id="histList" class="px-5 mt-3 space-y-2.5">${histListHtml()}</div>`;
 }
 function updateHistoryList(){
-  const box=$('#histList'); if(box) box.innerHTML = histListHtml();
+  if(!$('#histList')) return;
+  const html=histListHtml();
+  // One frame later, same reason as the exercise suggestions: don't rebuild during the key.
+  const paint=()=>{ const box=$('#histList'); if(box) box.innerHTML=html; };
+  if(typeof requestAnimationFrame==='function') requestAnimationFrame(paint);
+  else paint();
 }
 function historyCard(w){
   const ip=w.status==='in_progress';
@@ -4005,22 +4018,22 @@ function modal(inner, kind='center'){
   if(kind==='sheet-full'){
     // near-full-screen bottom sheet; inner manages its own header/scroll/footer
     wrap=`<div class="modal-back fixed inset-0 bg-black/70" onclick="closeModal()"></div>
-      <div class="sheet fixed left-0 right-0 bottom-0 mx-auto w-full max-w-md bg-panel border-t border-line rounded-t-3xl flex flex-col"
-           style="height:92vh;height:92dvh;max-height:92vh;max-height:92dvh;">
+      <div class="sheet fixed left-0 right-0 mx-auto w-full max-w-md bg-panel border-t border-line rounded-t-3xl flex flex-col"
+           style="bottom:var(--kb,0px);height:calc(92vh - var(--kb,0px));height:calc(92dvh - var(--kb,0px));max-height:calc(92vh - var(--kb,0px));max-height:calc(92dvh - var(--kb,0px));">
         <div class="shrink-0 w-10 h-1 rounded-full bg-line mx-auto mt-2.5 mb-1"></div>
         ${inner}
       </div>`;
   } else if(kind==='sheet'){
     wrap=`<div class="modal-back fixed inset-0 bg-black/70" onclick="closeModal()"></div>
-      <div class="sheet fixed left-0 right-0 bottom-0 mx-auto w-full max-w-md bg-panel border-t border-line rounded-t-3xl flex flex-col"
-           style="max-height:90vh;max-height:90dvh;">
+      <div class="sheet fixed left-0 right-0 mx-auto w-full max-w-md bg-panel border-t border-line rounded-t-3xl flex flex-col"
+           style="bottom:var(--kb,0px);max-height:calc(90vh - var(--kb,0px));max-height:calc(90dvh - var(--kb,0px));">
         <div class="shrink-0 w-10 h-1 rounded-full bg-line mx-auto mt-2.5 mb-1"></div>
         <div class="overflow-y-auto nav-safe">${inner}</div>
       </div>`;
   } else {
-    wrap=`<div class="modal-back fixed inset-0 bg-black/70 flex items-center justify-center p-4" onclick="if(event.target===this)closeModal()">
+    wrap=`<div class="modal-back fixed inset-0 bg-black/70 flex items-center justify-center p-4" onclick="if(event.target===this)closeModal()" style="padding-bottom:calc(var(--kb,0px) + 1rem)">
         <div class="dialog-in w-full max-w-sm bg-panel border border-line rounded-3xl overflow-y-auto"
-             style="max-height:88vh;max-height:88dvh;animation:fade .2s ease both">${inner}</div></div>`;
+             style="max-height:calc(88vh - var(--kb,0px));max-height:calc(88dvh - var(--kb,0px));animation:fade .2s ease both">${inner}</div></div>`;
   }
   root.innerHTML=wrap;
 }
@@ -4227,7 +4240,7 @@ async function openSettings(){
     ${ state.legacy ? '' : `<button onclick="resetMyMaxes()" class="w-full text-left chip rounded-xl px-3 py-3 mb-3 btn-press"><span class="block text-sm font-semibold">Reset my maxes</span><span class="block text-[11px] text-mute">${state.maxesFrom? 'Counting from '+esc(state.maxesFrom)+'. Tap to use your full history again.' : 'Forget the grey numbers. Every workout stays, including your workout count.'}</span></button>` }
     ${ ownerToolsOn() ? `<div class="chip rounded-xl p-3 mb-3">
       <div class="text-[11px] font-bold tracking-widest text-mute mb-2">ADD SOMEONE</div>
-      <input id="newPersonName" placeholder="Name" class="field w-full p-3 text-base mb-2"/>
+      <input id="newPersonName" autocapitalize="words" placeholder="Name" class="field w-full p-3 text-base mb-2"/>
       <input id="newPersonPin" inputmode="numeric" maxlength="3" placeholder="3-digit PIN" class="field w-full p-3 text-base mb-2"/>
       <button type="button" onclick="addPerson()" class="w-full rounded-xl py-3 font-bold text-ink btn-press" style="background:#fff">Add them</button>
     </div>
@@ -4293,8 +4306,35 @@ async function reloadFromCloud(silent){
 }
 function onPhoneOnly(w){ return !!(w && (state.unsyncedIds||[]).indexOf(w.workoutId)>=0); }
 
+/* iPhone keeps the page full height when the keyboard opens, so bars and
+   sheets would sit under it. --kb is the covered strip, and only while a
+   field is focused: blur clears it even if the phone never reports the
+   keyboard closing. */
+function syncKeyboardInset(){
+  const root=document.documentElement;
+  const vv=window.visualViewport;
+  const el=document.activeElement;
+  const typing=!!(el && (el.tagName==='INPUT' || el.tagName==='TEXTAREA'));
+  let inset=0;
+  if(typing && vv){
+    inset=Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+  }
+  root.style.setProperty('--kb', inset+'px');
+}
+function bindKeyboardInset(){
+  const vv=window.visualViewport;
+  if(vv){
+    vv.addEventListener('resize', syncKeyboardInset);
+    vv.addEventListener('scroll', syncKeyboardInset);
+  }
+  window.addEventListener('resize', syncKeyboardInset);
+  document.addEventListener('focusin', syncKeyboardInset);
+  document.addEventListener('focusout', ()=>{ requestAnimationFrame(syncKeyboardInset); });
+  syncKeyboardInset();
+}
+
 /* ---------- go ---------- */
-if(typeof window!=='undefined') boot();
+if(typeof window!=='undefined'){ bindKeyboardInset(); boot(); }
 </script>
 </body>
 </html>
